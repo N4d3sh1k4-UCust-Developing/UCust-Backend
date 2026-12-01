@@ -4,13 +4,27 @@ on:
   push:
     branches: [ master, main ]
 
+# Два пуша подряд не должны деплоить одновременно: второй перезапишет
+# docker-compose.yml на сервере, пока первый ещё поднимает контейнеры.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  # Нужно deploy-джобе: `docker login` под GITHUB_TOKEN и `docker compose pull`
+  # приватных образов из ghcr.io. Без этого явного разрешения токен получает
+  # packages: none и pull падает с denied.
+  packages: read
+
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        service: [api-gateway, security-service, user-service, business-service, notification-service, billing-service, generative-orchestration-service, content-service, audit-log-service]
+        service: [api-gateway, security-service, user-service, business-service, notification-service, billing-service, generative-orchestration-service, content-service, audit-log-service, social-integration-service]
 
     permissions:
       contents: read
@@ -18,7 +32,7 @@ jobs:
 
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           token: ${{ secrets.SUBMODULES_PAT }}
           submodules: recursive
@@ -33,7 +47,7 @@ jobs:
           missing=0
           for s in api-gateway security-service user-service business-service \
                    notification-service billing-service generative-orchestration-service \
-                   content-service audit-log-service; do
+                   content-service audit-log-service social-integration-service; do
             for f in gradlew settings.gradle; do
               if [ ! -f "$s/$f" ]; then
                 echo "::error::$s is missing $f (its Dockerfile builds the service standalone)"
@@ -52,14 +66,14 @@ jobs:
           REPO: '${{ github.repository }}'
 
       - name: Login to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and Push
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: ./${{ matrix.service }}/Dockerfile
@@ -69,28 +83,37 @@ jobs:
   deploy:
     needs: build-and-push
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Tailscale Connect
-        uses: tailscale/github-action@v2
+        uses: tailscale/github-action@v4
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
+          # Нода раннера появляется в tailnet не мгновенно (Tailscale называет это
+          # eventual consistency). ping ждёт до 3 минут именно сервер и падает с
+          # внятной ошибкой, вместо того чтобы первый ssh ушёл в connection timeout.
+          ping: ${{ secrets.SERVER_TAILSCALE_IP }}
 
       - name: Create deploy directory on server
-        uses: appleboy/ssh-action@master
+        uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.SERVER_TAILSCALE_IP }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
+          # Без script_stop упавшая команда не роняет шаг: деплой зелёный,
+          # а контейнеры остаются старыми.
+          script_stop: true
           script: |
+            set -eu
             mkdir -p ~/projects/ucust
 
       - name: Copy docker-compose to server
-        uses: appleboy/scp-action@master
+        uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SERVER_TAILSCALE_IP }}
           username: ${{ secrets.SERVER_USER }}
@@ -99,19 +122,25 @@ jobs:
           target: "~/projects/ucust"
 
       - name: SSH and Update Containers
-        uses: appleboy/ssh-action@master
+        uses: appleboy/ssh-action@v1.2.5
         with:
           host: ${{ secrets.SERVER_TAILSCALE_IP }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
-          envs: DB_PASSWORD, POSTGRES_PASSWORD, POSTGRES_USER, RABBITMQ_USER, RABBITMQ_PASS, JWT_SECRET_ACCESS, SERVER_TAILSCALE_IP, YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET, VK_CLIENT_ID, VK_CLIENT_SECRET, SUPPORT_EMAIL, FRONTEND_URL, DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_PASSWORD, GEO_API_URL, AI_SERVICE_URI, AI_ORCHESTRATOR_ENDPOINT, INTERNAL_API_SECRET, MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_SSL, MAIL_FROM, MAIL_FROM_NAME, GEN_ORCHESTRATION_MINIO_ACCESS_KEY, GEN_ORCHESTRATION_MINIO_SECRET_KEY, MINIO_PUBLIC_BASE_URL, USER_MINIO_ACCESS_KEY, USER_MINIO_SECRET_KEY, BUSINESS_MINIO_ACCESS_KEY, BUSINESS_MINIO_SECRET_KEY, CONTENT_MINIO_ACCESS_KEY, CONTENT_MINIO_SECRET_KEY, CONTENT_MINIO_PUBLIC_BASE_URL, CORS_ALLOWED_ORIGINS, APP_OAUTH2_REDIRECT_URI, TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_PROXY
+          script_stop: true
+          envs: GHCR_USER, GHCR_TOKEN, DB_PASSWORD, POSTGRES_PASSWORD, POSTGRES_USER, RABBITMQ_USER, RABBITMQ_PASS, JWT_SECRET_ACCESS, SERVER_TAILSCALE_IP, YANDEX_CLIENT_ID, YANDEX_CLIENT_SECRET, VK_CLIENT_ID, VK_CLIENT_SECRET, SUPPORT_EMAIL, FRONTEND_URL, DEFAULT_ADMIN_EMAIL, DEFAULT_ADMIN_PASSWORD, GEO_API_URL, AI_SERVICE_URI, AI_ORCHESTRATOR_ENDPOINT, INTERNAL_API_SECRET, MAIL_HOST, MAIL_PORT, MAIL_USERNAME, MAIL_PASSWORD, MAIL_SSL, MAIL_FROM, MAIL_FROM_NAME, GEN_ORCHESTRATION_MINIO_ACCESS_KEY, GEN_ORCHESTRATION_MINIO_SECRET_KEY, GEN_ORCHESTRATION_MEDIA_PUBLIC_BASE_URL, MINIO_PUBLIC_BASE_URL, USER_MINIO_ACCESS_KEY, USER_MINIO_SECRET_KEY, USER_AVATARS_PUBLIC_BASE_URL, BUSINESS_MINIO_ACCESS_KEY, BUSINESS_MINIO_SECRET_KEY, CONTENT_MINIO_ACCESS_KEY, CONTENT_MINIO_SECRET_KEY, CONTENT_ASSETS_PUBLIC_BASE_URL, CONTENT_MINIO_PUBLIC_BASE_URL, SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL, SIS_OAUTH_FRONTEND_RETURN_URL, CORS_ALLOWED_ORIGINS, APP_OAUTH2_REDIRECT_URI, TELEGRAM_BOT_TOKEN, TELEGRAM_BOT_PROXY, SIS_TOKEN_ENCRYPTION_KEY, SIS_TOKEN_KEY_ID
           script: |
+            set -eu
             cd ~/projects/ucust
-            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+            # Токен идёт через env, а не подстановкой в текст команды: иначе он
+            # виден в `ps` на сервере и превращается в `***` в логе.
+            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
             docker compose pull
             docker compose up -d --remove-orphans
             docker image prune -f
         env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           # Единое имя для Postgres; старое DB_PASSWORD оставлено как fallback.
           POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD || secrets.DB_PASSWORD }}
@@ -148,11 +177,23 @@ jobs:
           USER_MINIO_SECRET_KEY: ${{ secrets.USER_MINIO_SECRET_KEY }}
           BUSINESS_MINIO_ACCESS_KEY: ${{ secrets.BUSINESS_MINIO_ACCESS_KEY }}
           BUSINESS_MINIO_SECRET_KEY: ${{ secrets.BUSINESS_MINIO_SECRET_KEY }}
+          # Публичные URL бакетов: новые имена (`*_PUBLIC_BASE_URL`) — приоритет,
+          # старые (`*_MINIO_PUBLIC_BASE_URL`) — fallback на время миграции.
+          GEN_ORCHESTRATION_MEDIA_PUBLIC_BASE_URL: ${{ vars.GEN_ORCHESTRATION_MEDIA_PUBLIC_BASE_URL || vars.MINIO_PUBLIC_BASE_URL }}
           MINIO_PUBLIC_BASE_URL: ${{ vars.MINIO_PUBLIC_BASE_URL }}
+          USER_AVATARS_PUBLIC_BASE_URL: ${{ vars.USER_AVATARS_PUBLIC_BASE_URL }}
           GEN_ORCHESTRATION_MINIO_ACCESS_KEY: ${{ secrets.GEN_ORCHESTRATION_MINIO_ACCESS_KEY || secrets.MINIO_ACCESS_KEY }}
           GEN_ORCHESTRATION_MINIO_SECRET_KEY: ${{ secrets.GEN_ORCHESTRATION_MINIO_SECRET_KEY || secrets.MINIO_SECRET_KEY }}
           CONTENT_MINIO_ACCESS_KEY: ${{ secrets.CONTENT_MINIO_ACCESS_KEY }}
           CONTENT_MINIO_SECRET_KEY: ${{ secrets.CONTENT_MINIO_SECRET_KEY }}
+          CONTENT_ASSETS_PUBLIC_BASE_URL: ${{ vars.CONTENT_ASSETS_PUBLIC_BASE_URL || secrets.CONTENT_MINIO_PUBLIC_BASE_URL }}
           CONTENT_MINIO_PUBLIC_BASE_URL: ${{ secrets.CONTENT_MINIO_PUBLIC_BASE_URL }}
+          # OAuth-привязка соцсетей: callback у провайдера и возврат на фронт.
+          SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL: ${{ vars.SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL }}
+          SIS_OAUTH_FRONTEND_RETURN_URL: ${{ vars.SIS_OAUTH_FRONTEND_RETURN_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_BOT_PROXY: ${{ secrets.TELEGRAM_BOT_PROXY }}
+          # Ключ шифрования токенов соцсетей (base64, 32 байта). Секрет, потому
+          # что компрометация ключа раскрывает все сохранённые токены.
+          SIS_TOKEN_ENCRYPTION_KEY: ${{ secrets.SIS_TOKEN_ENCRYPTION_KEY }}
+          SIS_TOKEN_KEY_ID: ${{ vars.SIS_TOKEN_KEY_ID }}
