@@ -199,6 +199,9 @@ services:
       - SIS_TOKEN_KEY_ID=${SIS_TOKEN_KEY_ID:-k1}
       # Telegram Bot API недоступен из RU-сети напрямую — обычно http://xray:1080.
       - TELEGRAM_BOT_PROXY=${TELEGRAM_BOT_PROXY:-http://xray:1080}
+      # sendPhoto/upload через туннель может занимать >10 с: даём 60 с на ответ.
+      - SIS_TELEGRAM_CONNECT_TIMEOUT_MS=${SIS_TELEGRAM_CONNECT_TIMEOUT_MS:-5000}
+      - SIS_TELEGRAM_READ_TIMEOUT_MS=${SIS_TELEGRAM_READ_TIMEOUT_MS:-60000}
       # Бот по умолчанию принадлежит основному бэкенду (SIS/GOS), а не AI-контуру.
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       # VK OAuth-приложение для привязки сообществ. Если отдельного приложения

@@ -389,6 +389,15 @@ Microservices on Spring Boot 4 / Java 25:
 - **Старые дубли не удаляются автоматически** (неотличимы от реальных сессий другого устройства): их убирает «Выйти со всех устройств» (оставляет текущую) или удаление по одной.
 - **Тесты:** `RefreshTokenServiceTest` (+3: refreshSession сохраняет id/токен и обновляет метаданные, quiet-delete глотает ошибку/пустой токен), `AuthServiceTest` (refresh-кейсы переведены на `refreshSession` + проверка, что `deleteByToken`/`generateRefreshTokenCookie` не вызываются), `AuthControllerTest` (+3: login с прежней кукой удаляет её, бан-сессия не удаляет, oauth-bootstrap удаляет). `:security-service:test` — зелёные.
 
+### 32. Telegram: таймауты sender'а и короткий long-poll в discovery (2026-12-09)
+
+Публикация фото падала с `TELEGRAM_UNAVAILABLE (retryable=true)` и `I/O error on POST .../sendPhoto`, хотя xray принимал соединение (`accepted //api.telegram.org:443 [http-in >> vless-messengers]`). По времени: xray accepted в `21:27:16.646Z`, ошибка в `21:27:26.645Z` — ровно 10 с, т.е. срабатывал дефолтный `sis.telegram.read-timeout-ms=10000`. Причина не в туннеле: Telegram мог сам скачивать картинку по URL и не успевал ответить за 10 с; `getUpdates` (long-polling) отменялся по той же причине (`Request cancelled`).
+
+- **Read timeout увеличен до 60 с** в `social-integration-service/.../application*.yml` (`SIS_TELEGRAM_READ_TIMEOUT_MS`, default `60000`) и проброшен в `docker-compose.yml` (`SIS_TELEGRAM_READ_TIMEOUT_MS:-60000`, `SIS_TELEGRAM_CONNECT_TIMEOUT_MS:-5000`). `.env.example` и `docs/env-inventory.md` дополнены.
+- **`getUpdates` больше не висит:** `TelegramDiscoveryService` передаёт Bot API `timeout=5`; discovery best-effort и не должен держать соединение дольше клиентского таймаута. Тест `discover_limitsGetUpdatesLongPollTimeout` проверяет параметр.
+- **Важно про ретраи:** при таймауте Telegram мог успеть опубликовать сообщение, а SIS — нет. Повторная публикация в таком случае может дать дубль; сначала проверьте канал. Автоматический fallback на multipart при таймауте не делаем именно из-за этого.
+- **Тесты:** `:social-integration-service:test` — 144 теста, зелёные.
+
 ## Local Development
 
 ```bash
