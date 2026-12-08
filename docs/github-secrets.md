@@ -65,7 +65,7 @@
 | `TELEGRAM_BOT_TOKEN` | gen-ort (verify канала), social-integration (бот по умолчанию) | токен любого бота из @BotFather. Основной бэкенд владеет токеном; AI-контуру он больше не нужен. Админ может переопределить через `/admin/social/telegram/bot` |
 | `TELEGRAM_BOT_PROXY` | gen-ort (verify канала) | HTTP-прокси, дефолт `http://xray:1080` (xray в app-стеке) |
 | `SIS_TOKEN_ENCRYPTION_KEY` | social-integration-service | AES-256 ключ (base64 от 32 байт) для токенов соцсетей. Без него prod-профиль не стартует. Генерировать: `openssl rand -base64 32` |
-| `SIS_TOKEN_KEY_ID` | social-integration-service | repository variable, идентификатор активного ключа, дефолт `k1`; при ротации старый ключ добавляется в `retired-keys` |
+| `SIS_TOKEN_KEY_ID` | social-integration-service | секрет, идентификатор активного ключа, дефолт `k1`; при ротации старый ключ добавляется в `retired-keys` |
 | `SIS_VK_CLIENT_ID` / `SIS_VK_CLIENT_SECRET` | social-integration-service | OAuth-приложение VK для привязки сообществ (scope `groups,offline`). Не заданы → используются `VK_CLIENT_ID/SECRET` |
 | `SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL` | social-integration-service | публичный callback SIS, который регистрируется в OAuth-приложении провайдера: `https://api.ucust.ru/api/v0/social/oauth` (старое имя `SIS_OAUTH_CALLBACK_BASE_URL` — fallback) |
 | `SIS_OAUTH_FRONTEND_RETURN_URL` | social-integration-service | куда вернуть браузер после OAuth: `https://ucust.ru/settings/social` (старое имя `SIS_OAUTH_FRONTEND_CALLBACK_URL` — fallback) |

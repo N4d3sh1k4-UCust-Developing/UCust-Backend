@@ -196,7 +196,7 @@ jobs:
           SIS_OAUTH_FRONTEND_RETURN_URL: ${{ vars.SIS_OAUTH_FRONTEND_RETURN_URL }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_BOT_PROXY: ${{ secrets.TELEGRAM_BOT_PROXY }}
-          # Ключ шифрования токенов соцсетей (base64, 32 байта). Секрет, потому
-          # что компрометация ключа раскрывает все сохранённые токены.
+          # Ключ шифрования токенов соцсетей (base64, 32 байта) и его id —
+          # оба секреты: компрометация ключа раскрывает сохранённые токены.
           SIS_TOKEN_ENCRYPTION_KEY: ${{ secrets.SIS_TOKEN_ENCRYPTION_KEY }}
-          SIS_TOKEN_KEY_ID: ${{ vars.SIS_TOKEN_KEY_ID }}
+          SIS_TOKEN_KEY_ID: ${{ secrets.SIS_TOKEN_KEY_ID }}
