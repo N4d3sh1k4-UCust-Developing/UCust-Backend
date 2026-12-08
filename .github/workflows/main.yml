@@ -104,7 +104,7 @@ jobs:
         run: |
           tailscale status
           tailscale netcheck
-          tailscale ping your-server.your-tailnet.ts.net
+          tailscale ping ${{ secrets.SERVER_TAILSCALE_IP }}
 
       - name: Create deploy directory on server
         uses: appleboy/ssh-action@v1.2.5
