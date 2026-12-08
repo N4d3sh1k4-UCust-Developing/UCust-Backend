@@ -395,8 +395,9 @@ Microservices on Spring Boot 4 / Java 25:
 
 - **Read timeout увеличен до 60 с** в `social-integration-service/.../application*.yml` (`SIS_TELEGRAM_READ_TIMEOUT_MS`, default `60000`) и проброшен в `docker-compose.yml` (`SIS_TELEGRAM_READ_TIMEOUT_MS:-60000`, `SIS_TELEGRAM_CONNECT_TIMEOUT_MS:-5000`). `.env.example` и `docs/env-inventory.md` дополнены.
 - **`getUpdates` больше не висит:** `TelegramDiscoveryService` передаёт Bot API `timeout=5`; discovery best-effort и не должен держать соединение дольше клиентского таймаута. Тест `discover_limitsGetUpdatesLongPollTimeout` проверяет параметр.
+- **Fallback на загрузку файлом расширен:** Telegram может ответить `400 failed to get HTTP URL content`, если не может скачать `https://api.ucust.ru/s3/...` (публичный домен доступен браузеру из РФ, но не серверам Telegram). `TelegramPublisher.isPhotoUrlRejected` теперь ловит и `wrong HTTP URL specified`, и `failed to get HTTP URL content`, и `wrong type of the web page content` — SIS скачивает картинку сам (95 КБ в примере) и отправляет вложением.
 - **Важно про ретраи:** при таймауте Telegram мог успеть опубликовать сообщение, а SIS — нет. Повторная публикация в таком случае может дать дубль; сначала проверьте канал. Автоматический fallback на multipart при таймауте не делаем именно из-за этого.
-- **Тесты:** `:social-integration-service:test` — 144 теста, зелёные.
+- **Тесты:** `:social-integration-service:test` — 145 тестов, зелёные (включая `timeout=5` и `failed to get HTTP URL content` → upload).
 
 ## Local Development
 
