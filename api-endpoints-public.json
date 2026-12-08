@@ -30,7 +30,8 @@
         "/api/v0/content/faq",
         "/api/v0/content/documents",
         "/api/v0/content/footer",
-        "/api/v0/content/brand"
+        "/api/v0/content/brand",
+        "/api/v0/social/oauth/*/callback"
       ]
     },
     "responseContract": {
@@ -54,6 +55,21 @@
       "rawBodyResponses": "БЕЗ обёртки ApiResponse: все /internal/** (raw-body S2S-контракт, исключены в GlobalResponseHandler — напр. /internal/quota/check для QuotaClient), любые String-возвраты (/api/v0/status/hello, /users/check-me, /api/v0/projects/{id}/logo), все 204 No Content, а также прямые 401/403 от SecurityFilterChain."
     },
     "gatewayRoutes": {
+      "social-oauth-callback-public": {
+        "path": "/api/v0/social/oauth/*/callback",
+        "auth": "public (без JWT)",
+        "note": "OAuth callback площадки: stripPrefix(2) → SIS. Защита — одноразовый state/PKCE; X-User-* срезаются."
+      },
+      "social-integration-private": {
+        "path": "/api/v0/social/**",
+        "auth": "Bearer",
+        "note": "SIS: привязки, публикации, OAuth authorize/accounts/connect; stripPrefix(2)."
+      },
+      "social-integration-admin": {
+        "path": "/api/v0/admin/social/**",
+        "auth": "Bearer (GEN_ADMIN/ADMIN)",
+        "note": "SIS admin: привязки, проверка, статусы, бот по умолчанию; stripPrefix(2)."
+      },
       "minio-s3-public": {
         "path": "/s3/**",
         "auth": "public (без JWT)",
@@ -230,6 +246,37 @@
                   ]
               },
               {
+                "method": "GET",
+                "path": "/api/v0/auth/password/status",
+                "summary": "Есть ли у аккаунта пароль (аккаунты из соцсетей создаются без него)",
+                "auth": "Bearer",
+                "response": "{ hasPassword: boolean }",
+                "responses": [
+                    { "status": 200, "description": "data.hasPassword=false — пароль не задан, вход только через соцсеть; фронт предлагает установить пароль (шаг можно пропустить)" },
+                    { "status": 401, "code": null, "body": "empty", "when": "нет заголовка Authorization: Bearer или токен невалиден (gateway)" },
+                    { "status": 401, "code": "Unauthorized", "body": "raw", "when": "прямой вызов сервиса без JWT" },
+                    { "status": 404, "code": "USER_NOT_FOUND", "when": "пользователь из токена не найден" }
+                  ]
+              },
+              {
+                "method": "POST",
+                "path": "/api/v0/auth/set-password",
+                "summary": "Установить пароль для аккаунта, созданного через соцсеть",
+                "auth": "Bearer",
+                "requestBody": {
+                  "newPassword": { "type": "string", "required": true },
+                  "confirmPassword": { "type": "string", "required": true }
+                },
+                "response": "200 OK",
+                "responses": [
+                    { "status": 200, "description": "Пароль установлен; вход по почте и паролю становится доступен. Тело пустое." },
+                    { "status": 400, "code": "VALIDATION_ERROR", "when": "@Valid SetPasswordRequest: пароль не соответствует PasswordPolicy или не совпадает с подтверждением" },
+                    { "status": 401, "code": null, "body": "empty", "when": "нет/невалиден Bearer-токен (gateway)" },
+                    { "status": 401, "code": "Unauthorized", "body": "raw", "when": "прямой вызов сервиса без JWT" },
+                    { "status": 409, "code": "PASSWORD_ALREADY_SET", "when": "у аккаунта уже есть пароль — смена через reset-password или админский контур" }
+                  ]
+              },
+              {
                 "method": "POST",
                 "path": "/api/v0/auth/yandex-mobile",
                 "summary": "Авторизация через Яндекс (мобильный токен)",
@@ -240,7 +287,7 @@
                 },
                 "response": "JwtResponse { accessToken: string } + кука",
 "responses": [
-                    { "status": 200, "description": "JwtResponse { accessToken } + Set-Cookie: refreshToken (rememberMe=true). Пользователь создаётся при первом входе." },
+                    { "status": 200, "description": "JwtResponse { accessToken, passwordSetupSuggested } + Set-Cookie: refreshToken (rememberMe=true). Пользователь создаётся при первом входе; passwordSetupSuggested=true — новый аккаунт, фронт предлагает задать пароль (можно пропустить)." },
                     { "status": 401, "code": "Unauthorized", "body": "raw", "when": "прямой вызов сервиса без JWT: SecurityConfig не permitAll для этого пути, anyRequest().authenticated() → JwtAuthenticationEntryPoint пишет сырой {error, message} БЕЗ ApiResponse и без code" },
                     { "status": 400, "code": "OAUTH_EMAIL_NOT_PROVIDED", "when": "провайдер не отдал ни одного пригодного адреса и аккаунт ещё не привязан. Адрес берётся OAuth2EmailResolver: подтверждённый из emails[] → default_email → первый emails[] → email" },
                     { "status": 409, "code": "OAUTH_EMAIL_ALREADY_EXISTS", "when": "адрес от провайдера уже занят другим способом входа — предлагается привязка" },
@@ -808,6 +855,35 @@
             "endpoints": [
               {
                 "method": "POST",
+                "path": "/api/v0/orchestration/posts",
+                "summary": "Создать пост вручную без AI (для тестов публикации)",
+                "auth": "Bearer",
+                "requestBody": {
+                  "projectId": { "type": "UUID", "required": true },
+                  "text": { "type": "string", "required": true, "description": "Основной/plain текст" },
+                  "textHtml": { "type": "string", "required": false, "description": "HTML-вариант для Telegram" },
+                  "textMarkdown": { "type": "string", "required": false, "description": "MarkdownV2-вариант" },
+                  "textPlain": { "type": "string", "required": false, "description": "Plain-вариант; по умолчанию text" },
+                  "imageUrl": { "type": "string", "required": false },
+                  "hashtags": { "type": "string", "required": false },
+                  "targetPlatforms": { "type": "string", "required": false, "default": "telegram" },
+                  "parseMode": { "type": "string", "required": false, "description": "HTML | MARKDOWNV2 | PLAIN" },
+                  "scheduledAt": { "type": "ISO-8601 Instant", "required": false },
+                  "contentType": { "type": "string", "required": false, "description": "PROMOTIONAL (по умолчанию) | EDUCATIONAL | ENTERTAINMENT | NEWS | REVIEW | TIPS | ANNOUNCEMENT | OTHER" }
+                },
+                "response": "201 ApiResponse<PostResponse>; status DRAFT или SCHEDULED (если scheduledAt)",
+                "note": "Квота AI не расходуется. Проект проверяется в business-service по владельцу. Дальше — обычные /confirm, /publish, /schedule.",
+                "responses": [
+                    { "status": 201, "description": "ApiResponse<PostResponse> — созданный вручную пост (generationMode=MANUAL)" },
+                    { "status": 400, "code": "VALIDATION_ERROR", "when": "@Valid CreateManualPostRequest: нет projectId/text или превышены размеры" },
+                    { "status": 400, "code": "INVALID_SCHEDULED_DATE", "when": "scheduledAt передан в прошлом" },
+                    { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" },
+                    { "status": 404, "code": "NOT_FOUND", "when": "проект не найден или принадлежит другому пользователю" },
+                    { "status": 500, "code": "INTERNAL_SERVER_ERROR", "when": "subject не UUID или ошибка БД" }
+                  ]
+              },
+              {
+                "method": "POST",
                 "path": "/api/v0/orchestration/posts/{id}/ai-review",
                 "summary": "AI-аудит поста (критик Чарли Мангера через /api/v1/ai/critic/review; текст поста + niche из проекта; только владелец)",
                 "auth": "Bearer",
@@ -833,13 +909,20 @@
                   "imageUrl": { "type": "string", "required": false },
                   "hashtags": { "type": "string", "required": false },
                   "targetPlatforms": { "type": "string", "required": false },
-                  "scheduledAt": { "type": "ISO-8601 Instant", "required": false }
+                  "scheduledAt": { "type": "ISO-8601 Instant", "required": false, "description": "Новая дата публикации: должна быть в будущем, переводит пост в SCHEDULED. Снять дату через null нельзя — используйте DELETE /orchestration/posts/{id}/schedule" },
+                  "textHtml": { "type": "string", "required": false, "description": "HTML-вариант; при редактировании text старые варианты очищаются" },
+                  "textMarkdown": { "type": "string", "required": false, "description": "MarkdownV2-вариант" },
+                  "textPlain": { "type": "string", "required": false, "description": "Plain-вариант" },
+                  "parseMode": { "type": "string", "required": false, "description": "HTML | MARKDOWNV2 | PLAIN" },
+                  "prompt": { "type": "string", "required": false, "description": "Промпт генерации; используется при перегенерации текста" },
+                  "contentType": { "type": "string", "required": false, "description": "PROMOTIONAL | EDUCATIONAL | ENTERTAINMENT | NEWS | REVIEW | TIPS | ANNOUNCEMENT | OTHER; null — не менять" }
                 },
                 "response": "PostResponse",
-"note": "Владельцем считается пользователь, чей userId совпадает с userId поста. Пост в статусе GENERATING редактировать нельзя (409 POST_STILL_GENERATING) — правки перезаписал бы ответ контура",
+"note": "Владельцем считается пользователь, чей userId совпадает с userId поста. Пост в статусе GENERATING редактировать нельзя (409 POST_STILL_GENERATING) — правки перезаписал бы ответ контура. scheduledAt проверяется как в POST /schedule: дата в прошлом → 400 INVALID_SCHEDULED_DATE",
                 "responses": [
-                    { "status": 200, "description": "ApiResponse<PostResponse> — частично обновлённый пост (text, imageUrl, hashtags, targetPlatforms, scheduledAt); taskId и status проходят в ответе" },
+                    { "status": 200, "description": "ApiResponse<PostResponse> — частично обновлённый пост (text, imageUrl, hashtags, targetPlatforms, scheduledAt, contentType, prompt); taskId, status и publishedAt проходят в ответе. publishAttempts/publishError отдаются только персоналу (роли SUPPORT/MODERATOR/ADMIN/GEN_ADMIN), обычному пользователю они приходят null" },
                     { "status": 400, "code": "VALIDATION_ERROR", "when": "@Valid UpdatePostRequest: нарушены ограничения на переданные поля" },
+                    { "status": 400, "code": "INVALID_SCHEDULED_DATE", "when": "scheduledAt в прошлом" },
                     { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" },
                     { "status": 404, "code": "NOT_FOUND", "when": "пост не найден или принадлежит другому пользователю" },
                     { "status": 409, "code": "POST_STILL_GENERATING", "when": "пост ещё в статусе GENERATING (заглушка асинхронной генерации) — дождитесь результата" },
@@ -849,24 +932,79 @@
               {
                 "method": "POST",
                 "path": "/api/v0/orchestration/posts/{id}/media",
-                "summary": "Прикрепить медиа к посту: файл загружается в MinIO, imageUrl поста обновляется (только владелец)",
+                "summary": "Прикрепить медиа к посту: файл загружается в MinIO, imageUrl поста обновляется (только владелец). С preset/width+height картинка сначала ресайзится",
                 "auth": "Bearer",
                 "pathParams": { "id": "UUID" },
                 "contentType": "multipart/form-data",
                 "formParams": {
-                  "file": { "type": "MultipartFile", "required": true, "description": "Изображение для поста" }
+                  "file": { "type": "MultipartFile", "required": true, "description": "Изображение для поста (JPEG/PNG/BMP/GIF, до 10 МБ)" },
+                  "preset": { "type": "string", "required": false, "description": "SQUARE | PORTRAIT_4_5 | LANDSCAPE_16_9 | CLASSIC_4_3 | STORY_9_16 — готовый размер под ленту" },
+                  "width": { "type": "int", "required": false, "description": "Ширина 64..4096; вместе с height приоритетнее preset" },
+                  "height": { "type": "int", "required": false, "description": "Высота 64..4096" },
+                  "mode": { "type": "string", "required": false, "description": "CROP (по умолчанию, обрезать по центру) | FIT (вписать с полями)" }
                 },
                 "response": "PostResponse",
-                "note": "Файл кладётся в бакет generative-orchestration по ключу media/{projectId}/{filename} (sanitize от path-traversal); публичный URL доступен через gateway-роут /s3/**",
+                "note": "Без preset/width+height файл кладётся как есть по ключу media/{projectId}/{filename}. С ними — ресайзится и кладётся как media/{projectId}/resized_{uuid}.{ext}; старый файл поста удаляется best-effort. Публичный URL доступен через gateway-роут /s3/**",
                 "responses": [
                     { "status": 200, "description": "ApiResponse<PostResponse> — пост с обновлённым imageUrl" },
                     { "status": 400, "code": "MISSING_FILE", "when": "multipart-часть \"file\" отсутствует" },
                     { "status": 400, "code": "EMPTY_MEDIA_FILE", "when": "файл передан, но пустой (0 байт)" },
+                    { "status": 400, "code": "IMAGE_SIZE_REQUIRED", "when": "задана только одна сторона (width без height)" },
+                    { "status": 400, "code": "INVALID_IMAGE_SIZE", "when": "сторона вне 64..4096 px" },
+                    { "status": 400, "code": "UNKNOWN_IMAGE_PRESET", "when": "неизвестный preset" },
+                    { "status": 400, "code": "UNKNOWN_RESIZE_MODE", "when": "mode не CROP/FIT" },
                     { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" },
                     { "status": 404, "code": "NOT_FOUND", "when": "пост не найден или принадлежит другому пользователю — проверка идёт до валидации файла" },
                     { "status": 409, "code": "POST_STILL_GENERATING", "when": "пост ещё в статусе GENERATING (заглушка асинхронной генерации) — дождитесь результата" },
-                    { "status": 502, "code": "MEDIA_UPLOAD_FAILED", "when": "MinIO вернул пустой результат: uploaded.isEmpty() после попытки загрузки" },
+                    { "status": 413, "code": "MEDIA_FILE_TOO_LARGE", "when": "файл больше 10 МБ" },
+                    { "status": 415, "code": "UNSUPPORTED_MEDIA_TYPE", "when": "content-type не image/*" },
+                    { "status": 415, "code": "UNSUPPORTED_IMAGE_FORMAT", "when": "формат не читается JDK ImageIO (например, WebP)" },
+                    { "status": 502, "code": "MEDIA_UPLOAD_FAILED", "when": "MinIO вернул пустой результат: uploaded.isEmpty() после попытки загрузки (без ресайза)" },
                     { "status": 500, "code": "INTERNAL_SERVER_ERROR", "when": "MinIO недоступен (голый RuntimeException из MediaStorageService), файл выше лимита multipart или ошибка БД" }
+                  ]
+              },
+              {
+                "method": "GET",
+                "path": "/api/v0/orchestration/media/presets",
+                "summary": "Каталог готовых размеров картинки под ленты соцсетей",
+                "auth": "Bearer",
+                "response": "List<ImagePresetResponse> { name, width, height, aspect, recommended }",
+                "note": "Единого формата у соцсетей нет: 1:1 универсален, 4:5 — лента VK/Instagram, 16:9 — Telegram/превью ссылок, 9:16 — сторис. 4:3 оставлен отдельным пресетом (CLASSIC_4_3) для писем и презентаций.",
+                "responses": [
+                    { "status": 200, "description": "ApiResponse<List<ImagePresetResponse>> — SQUARE, PORTRAIT_4_5, LANDSCAPE_16_9, CLASSIC_4_3, STORY_9_16" },
+                    { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" }
+                  ]
+              },
+              {
+                "method": "POST",
+                "path": "/api/v0/orchestration/media/resize",
+                "summary": "Отресайзить картинку под пост до его создания: файл кладётся в S3, возвращается публичный URL",
+                "auth": "Bearer",
+                "contentType": "multipart/form-data",
+                "formParams": {
+                  "file": { "type": "MultipartFile", "required": true, "description": "JPEG/PNG/BMP/GIF, до 10 МБ; GIF возвращается как есть (анимация)" },
+                  "projectId": { "type": "UUID", "required": true, "description": "Проект: проверяется владелец, ключ объекта media/{projectId}/resized_..." },
+                  "preset": { "type": "string", "required": false, "description": "Готовый размер; если заданы width+height — они приоритетнее" },
+                  "width": { "type": "int", "required": false, "description": "64..4096" },
+                  "height": { "type": "int", "required": false, "description": "64..4096" },
+                  "mode": { "type": "string", "required": false, "description": "CROP (по умолчанию) | FIT" }
+                },
+                "response": "ImageResizeResponse { url, width, height, bytes, contentType, preset, mode, resized }",
+                "note": "EXIF Orientation учитывается (фото с телефона не выходит боком). Прозрачность сохраняется (PNG), иначе результат — JPEG q=0.85. Готовый url передаётся в POST /orchestration/posts или PATCH /orchestration/posts/{id} как imageUrl.",
+                "responses": [
+                    { "status": 200, "description": "ApiResponse<ImageResizeResponse> — файл в S3, публичный URL и фактические размеры" },
+                    { "status": 400, "code": "EMPTY_MEDIA_FILE", "when": "файл пустой" },
+                    { "status": 400, "code": "IMAGE_SIZE_REQUIRED", "when": "не передан ни preset, ни пара width+height" },
+                    { "status": 400, "code": "INVALID_IMAGE_SIZE", "when": "сторона вне 64..4096 px или передана только одна" },
+                    { "status": 400, "code": "UNKNOWN_IMAGE_PRESET", "when": "неизвестный preset" },
+                    { "status": 400, "code": "UNKNOWN_RESIZE_MODE", "when": "mode не CROP/FIT" },
+                    { "status": 400, "code": "PROJECT_ID_REQUIRED", "when": "projectId отсутствует" },
+                    { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" },
+                    { "status": 404, "code": "NOT_FOUND", "when": "проект не найден или недоступен пользователю (business-service)" },
+                    { "status": 413, "code": "MEDIA_FILE_TOO_LARGE", "when": "файл больше 10 МБ" },
+                    { "status": 413, "code": "IMAGE_TOO_LARGE", "when": "исходник больше 40 мегапикселей" },
+                    { "status": 415, "code": "UNSUPPORTED_MEDIA_TYPE", "when": "content-type не image/*" },
+                    { "status": 415, "code": "UNSUPPORTED_IMAGE_FORMAT", "when": "формат не читается JDK ImageIO (например, WebP)" }
                   ]
               },
 {
@@ -892,7 +1030,7 @@
                 "pathParams": { "id": "UUID" },
                 "response": "PostResponse",
                 "responses": [
-                    { "status": 200, "description": "ApiResponse<PostResponse> — пост опубликован (PUBLISHED + publishedAt)" },
+                    { "status": 200, "description": "ApiResponse<PostResponse> — пост опубликован (PUBLISHED + publishedAt; плановая scheduledAt очищается)" },
                     { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" },
 { "status": 404, "code": "NOT_FOUND", "when": "пост не найден или принадлежит другому пользователю" },
                     { "status": 409, "code": "POST_STILL_GENERATING", "when": "пост ещё в статусе GENERATING (заглушка асинхронной генерации) — дождитесь результата" },
@@ -934,6 +1072,44 @@
                     { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" },
 { "status": 404, "code": "NOT_FOUND", "when": "пост не найден или принадлежит другому пользователю" },
                     { "status": 409, "code": "POST_STILL_GENERATING", "when": "пост ещё в статусе GENERATING (заглушка асинхронной генерации) — дождитесь результата" },
+                    { "status": 500, "code": "INTERNAL_SERVER_ERROR", "when": "subject не UUID или ошибка БД" }
+                  ]
+              },
+              {
+                "method": "PATCH",
+                "path": "/api/v0/orchestration/posts/{id}/schedule",
+                "summary": "Изменить дату и время публикации запланированного поста (только владелец)",
+                "auth": "Bearer",
+                "pathParams": { "id": "UUID" },
+                "requestBody": {
+                  "scheduledAt": { "type": "ISO-8601 Instant", "required": true }
+                },
+                "response": "PostResponse",
+                "note": "Семантика та же, что у POST /schedule: дата в будущем, статус SCHEDULED. Отдельный метод нужен фронту, чтобы «перенести публикацию» не выглядело как создание нового расписания.",
+                "responses": [
+                    { "status": 200, "description": "ApiResponse<PostResponse> — пост в SCHEDULED с новым scheduledAt" },
+                    { "status": 400, "code": "VALIDATION_ERROR", "when": "scheduledAt отсутствует" },
+                    { "status": 400, "code": "INVALID_SCHEDULED_DATE", "when": "scheduledAt не в будущем" },
+                    { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" },
+                    { "status": 404, "code": "NOT_FOUND", "when": "пост не найден или принадлежит другому пользователю" },
+                    { "status": 409, "code": "POST_STILL_GENERATING", "when": "пост ещё генерируется" },
+                    { "status": 500, "code": "INTERNAL_SERVER_ERROR", "when": "subject не UUID или ошибка БД" }
+                  ]
+              },
+              {
+                "method": "DELETE",
+                "path": "/api/v0/orchestration/posts/{id}/schedule",
+                "summary": "Снять планирование: scheduledAt очищается, пост возвращается в DRAFT (только владелец)",
+                "auth": "Bearer",
+                "pathParams": { "id": "UUID" },
+                "response": "PostResponse",
+                "note": "Нужен, потому что PATCH не различает «поле не передали» и «передали null». После снятия PostPublishScheduler пост не тронет.",
+                "responses": [
+                    { "status": 200, "description": "ApiResponse<PostResponse> — статус DRAFT, scheduledAt = null" },
+                    { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" },
+                    { "status": 404, "code": "NOT_FOUND", "when": "пост не найден или принадлежит другому пользователю" },
+                    { "status": 409, "code": "POST_ALREADY_PUBLISHED", "when": "пост уже опубликован — снимать нечего" },
+                    { "status": 409, "code": "POST_STILL_GENERATING", "when": "пост ещё генерируется" },
                     { "status": 500, "code": "INTERNAL_SERVER_ERROR", "when": "subject не UUID или ошибка БД" }
                   ]
               },
@@ -1228,7 +1404,7 @@
                 "response": "ChannelAnalysisResponse { id, sessionId, projectId, channel, status, posts: ChannelPostDto[], objections: string[], channelInfo, result, error }",
                 "status": "200 OK (sync-ответ Шлюза может вернуть уже готовый результат или COMPLETED/PROCESSING)",
                 "responses": [
-                    { "status": 200, "description": "ChannelAnalysisResponse — анализ запущен/завершён. Результат импортируется идемпотентно по externalId: посты в статусе PUBLISHED с targetPlatforms=[telegram], метрики views/forwards/comments → post_statistics, возражения → RAG-документ channel_context:{projectId}." },
+                    { "status": 200, "description": "ChannelAnalysisResponse — анализ запущен/завершён. Результат импортируется идемпотентно: сначала поиск по externalId (id сообщения), если не найден — по publicationExternalId (пост, опубликованный нами через SIS); найденный пост обновляется (externalId backfill, publishedAt = дата сообщения, текст не перезаписывается), новый создаётся в PUBLISHED с targetPlatforms=[telegram]. Метрики views/forwards/comments → post_statistics, возражения → RAG-документ channel_context:{projectId}." },
                     { "status": 400, "code": "VALIDATION_ERROR", "when": "@Valid ChannelAnalyzeRequest: projectId, channel или limit вне диапазона" },
                     { "status": 400, "code": "CHANNEL_NOT_BOUND", "when": "у проекта не заполнен socialLinks.telegram ИЛИ поле channel запроса не совпадает с нормализованным привязанным каналом. Гейт намеренно блокирует анализ «чужих» каналов." },
                     { "status": 401, "code": null, "body": "empty", "when": "gateway: нет или невалидный Bearer — 401 без тела" },
@@ -1367,7 +1543,501 @@
             ]
           }
         }
+      },
+    {
+      "name": "social-integration-service",
+      "internalUri": "http://social-integration-service:8110",
+      "swagger": "/admin/api-docs/social-integration-service",
+      "controllers": {
+        "SocialAccountController": {
+          "tag": "Привязки соцсетей",
+          "basePath": "/social/accounts",
+          "gatewayPattern": "/api/v0/social/**",
+          "note": "Привязка проверяется через площадку. Для Telegram accessToken можно не передавать — используется бот по умолчанию (TELEGRAM_BOT_TOKEN или админское значение). VK OAuth идёт через /social/oauth/**.",
+          "endpoints": [
+            {
+              "method": "GET",
+              "path": "/api/v0/social/accounts",
+              "summary": "Привязки текущего пользователя",
+              "auth": "Bearer",
+              "queryParams": {
+                "projectId": {
+                  "type": "UUID",
+                  "required": false
+                }
+              },
+              "response": "ApiResponse<SocialAccountResponse[]> — без токенов, только tokenHint",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "ApiResponse<SocialAccountResponse[]> — без токенов, только tokenHint"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/api/v0/social/accounts",
+              "summary": "Привязать аккаунт/канал/группу",
+              "auth": "Bearer",
+              "requestBody": {
+                "projectId": {
+                  "type": "UUID",
+                  "required": true
+                },
+                "platform": {
+                  "type": "TELEGRAM|VK|OK|MAX",
+                  "required": true
+                },
+                "externalAccountId": {
+                  "type": "string",
+                  "required": true,
+                  "description": "@channel, t.me/..., числовой chat_id или id сообщества"
+                },
+                "displayName": {
+                  "type": "string",
+                  "required": false
+                },
+                "accessToken": {
+                  "type": "string",
+                  "required": false,
+                  "description": "Для Telegram опционален (бот по умолчанию); для остальных обязателен"
+                },
+                "refreshToken": {
+                  "type": "string",
+                  "required": false
+                },
+                "scopes": {
+                  "type": "string",
+                  "required": false
+                },
+                "expiresAt": {
+                  "type": "ISO-8601",
+                  "required": false
+                }
+              },
+              "response": "ApiResponse<SocialAccountResponse>. Ошибки: TELEGRAM_BOT_NOT_CHANNEL_ADMIN, TELEGRAM_BOT_NOT_IN_CHAT, TELEGRAM_CHAT_NOT_FOUND, TELEGRAM_TOKEN_INVALID, PROJECT_ACCESS_DENIED",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "ApiResponse<SocialAccountResponse>. Ошибки: TELEGRAM_BOT_NOT_CHANNEL_ADMIN, TELEGRAM_BOT_NOT_IN_CHAT, TELEGRAM_CHAT_NOT_FOUND, TELEGRAM_TOKEN_INVALID, PROJECT_ACCESS_DENIED"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            },
+            {
+              "method": "DELETE",
+              "path": "/api/v0/social/accounts/{id}",
+              "summary": "Отвязать аккаунт",
+              "auth": "Bearer",
+              "pathParams": {
+                "id": "UUID"
+              },
+              "response": "204 No Content",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "204 No Content"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/api/v0/social/accounts/{id}/verify",
+              "summary": "Перепроверить права/токен привязки",
+              "auth": "Bearer",
+              "pathParams": {
+                "id": "UUID"
+              },
+              "response": "ApiResponse<SocialAccountResponse> — ACTIVE или UNVERIFIED/REAUTH_REQUIRED с причиной",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "ApiResponse<SocialAccountResponse> — ACTIVE или UNVERIFIED/REAUTH_REQUIRED с причиной"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/api/v0/social/accounts/telegram/discover",
+              "summary": "Найти чаты/каналы, где уже есть бот",
+              "auth": "Bearer",
+              "requestBody": {
+                "accessToken": {
+                  "type": "string",
+                  "required": false,
+                  "description": "Пусто — бот по умолчанию"
+                },
+                "projectId": {
+                  "type": "UUID",
+                  "required": false,
+                  "description": "Проект: чаты, привязанные к другим проектам, в ответ не попадают (общий бот не должен раскрывать чужие каналы). Без projectId скрываются все уже привязанные чаты. Личные чаты (private) не возвращаются никогда"
+                }
+              },
+              "response": "ApiResponse<TelegramChatCandidate[]> { externalAccountId, type, title, canPost, details, errorCode, avatarUrl }. getUpdates не работает при webhook бота",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "ApiResponse<TelegramChatCandidate[]> { externalAccountId, type, title, canPost, details, errorCode, avatarUrl }. avatarUrl — подписанная ссылка на аватарку через SIS (может быть null). getUpdates не работает при webhook бота"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            }
+          ]
+        },
+        "TelegramAvatarController": {
+          "tag": "Аватарки Telegram-чатов",
+          "basePath": "/social/telegram/avatar",
+          "gatewayPattern": "/api/v0/social/telegram/avatar/{chatId} (public, HMAC-подпись)",
+          "note": "Публичный роут: браузерный <img> не может прислать JWT. Доступ ограничен подписью exp/sig (HMAC-SHA256), которую выдаёт discovery в avatarUrl. Токен бота наружу не отдаётся — байты стримит SIS.",
+          "endpoints": [
+            {
+              "method": "GET",
+              "path": "/api/v0/social/telegram/avatar/{chatId}",
+              "summary": "Аватарка чата по подписанной ссылке из discovery",
+              "auth": "public + HMAC-подпись",
+              "pathParams": { "chatId": "числовой Telegram chat_id" },
+              "queryParams": {
+                "exp": { "type": "long", "required": true, "description": "Unix-время истечения ссылки" },
+                "sig": { "type": "string", "required": true, "description": "HMAC-SHA256(chatId + \"\\n\" + exp)" }
+              },
+              "response": "image/* (bytes)",
+              "responses": [
+                { "status": 200, "description": "Байты аватарки, Cache-Control: private, max-age=600" },
+                { "status": 403, "code": "TELEGRAM_AVATAR_LINK_INVALID", "when": "подпись не совпала или срок истёк" },
+                { "status": 404, "description": "у чата нет аватарки или Telegram её не отдал" }
+              ]
+            }
+          ]
+        },
+        "SocialPublicationController": {
+          "tag": "История публикаций",
+          "basePath": "/social",
+          "gatewayPattern": "/api/v0/social/**",
+          "endpoints": [
+            {
+              "method": "GET",
+              "path": "/api/v0/social/publications/{id}",
+              "summary": "Статус попытки публикации",
+              "auth": "Bearer",
+              "pathParams": {
+                "id": "UUID"
+              },
+              "response": "ApiResponse<PublicationResponse> { status, attemptNo, externalPostId, permalink, errorCode, errorMessage }",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "ApiResponse<PublicationResponse> { status, attemptNo, externalPostId, permalink, errorCode, errorMessage }"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/api/v0/social/posts/{postId}/publications",
+              "summary": "История доставки поста",
+              "auth": "Bearer",
+              "pathParams": {
+                "postId": "UUID"
+              },
+              "response": "ApiResponse<PublicationResponse[]>",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "ApiResponse<PublicationResponse[]>"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            }
+          ]
+        },
+        "OAuthController": {
+          "tag": "OAuth-привязка сообществ",
+          "basePath": "/social/oauth",
+          "gatewayPattern": "/api/v0/social/**; callback — /api/v0/social/oauth/*/callback (public)",
+          "note": "OAuth-флоу: authorize → площадка → callback (одноразовый state) → accounts → connect. VK реализован; OK/MAX → 501 OAUTH_PROVIDER_NOT_CONFIGURED.",
+          "endpoints": [
+            {
+              "method": "POST",
+              "path": "/api/v0/social/oauth/{platform}/authorize",
+              "summary": "Начать OAuth-привязку",
+              "auth": "Bearer",
+              "requestBody": {
+                "projectId": {
+                  "type": "UUID",
+                  "required": true
+                },
+                "frontendRedirectUri": {
+                  "type": "string",
+                  "required": false
+                }
+              },
+              "pathParams": {
+                "platform": "VK|OK|MAX"
+              },
+              "response": "ApiResponse<OAuthAuthorizeResponse> { authorizationUrl, state, expiresAt }",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "ApiResponse<OAuthAuthorizeResponse> { authorizationUrl, state, expiresAt }"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/api/v0/social/oauth/{platform}/callback",
+              "summary": "Callback площадки (публичный, одноразовый state)",
+              "auth": "public",
+              "queryParams": {
+                "code": {
+                  "type": "string",
+                  "required": false
+                },
+                "state": {
+                  "type": "string",
+                  "required": true
+                },
+                "error": {
+                  "type": "string",
+                  "required": false
+                }
+              },
+              "pathParams": {
+                "platform": "VK|OK|MAX"
+              },
+              "response": "302 на frontend?oauth=success&token=<resultToken> либо JSON при Accept: application/json",
+              "note": "Gateway-маршрут social-oauth-callback-public без JWT; защита — state/PKCE.",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "302 на frontend?oauth=success&token=<resultToken> либо JSON при Accept: application/json"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            },
+            {
+              "method": "GET",
+              "path": "/api/v0/social/oauth/{platform}/accounts",
+              "summary": "Список сообществ после OAuth",
+              "auth": "Bearer",
+              "queryParams": {
+                "token": {
+                  "type": "string",
+                  "required": true,
+                  "description": "resultToken из callback"
+                }
+              },
+              "pathParams": {
+                "platform": "VK|OK|MAX"
+              },
+              "response": "ApiResponse<OAuthDiscoveredAccount[]> { externalAccountId, displayName, accountType, capabilities, details, avatarUrl, canPost }",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "ApiResponse<OAuthDiscoveredAccount[]> { externalAccountId, displayName, accountType, capabilities, details, avatarUrl, canPost }"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            },
+            {
+              "method": "POST",
+              "path": "/api/v0/social/oauth/{platform}/connect",
+              "summary": "Привязать выбранное сообщество",
+              "auth": "Bearer",
+              "requestBody": {
+                "token": {
+                  "type": "string",
+                  "required": true
+                },
+                "externalAccountId": {
+                  "type": "string",
+                  "required": true
+                }
+              },
+              "pathParams": {
+                "platform": "VK|OK|MAX"
+              },
+              "response": "ApiResponse<SocialAccountResponse>; ошибки OAUTH_SESSION_NOT_FOUND, OAUTH_ACCOUNT_CANNOT_POST",
+              "responses": [
+                {
+                  "status": 200,
+                  "description": "ApiResponse<SocialAccountResponse>; ошибки OAUTH_SESSION_NOT_FOUND, OAUTH_ACCOUNT_CANNOT_POST"
+                },
+                {
+                  "status": 400,
+                  "code": "VALIDATION_ERROR",
+                  "when": "нарушен @Valid"
+                },
+                {
+                  "status": 401,
+                  "code": null,
+                  "body": "empty",
+                  "when": "gateway: нет/невалидный Bearer"
+                },
+                {
+                  "status": 500,
+                  "code": "INTERNAL_SERVER_ERROR",
+                  "when": "необработанная ошибка"
+                }
+              ]
+            }
+          ]
+        }
       }
+    }
     ]
   }
 }
