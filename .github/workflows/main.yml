@@ -97,14 +97,10 @@ jobs:
           # Нода раннера появляется в tailnet не мгновенно (Tailscale называет это
           # eventual consistency). ping ждёт до 3 минут именно сервер и падает с
           # внятной ошибкой, вместо того чтобы первый ssh ушёл в connection timeout.
-          ping: ${{ secrets.SERVER_TAILSCALE_IP }}
-
-      - name: Tailscale diagnostics
-        if: always()
-        run: |
-          tailscale status
-          tailscale netcheck
-          tailscale ping ${{ secrets.SERVER_TAILSCALE_IP }}
+          run: |
+            tailscale status
+            tailscale netcheck
+            tailscale ping ${{ secrets.SERVER_TAILSCALE_IP }}
 
       - name: Create deploy directory on server
         uses: appleboy/ssh-action@v1.2.5
