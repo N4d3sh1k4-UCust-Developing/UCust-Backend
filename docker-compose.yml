@@ -18,8 +18,21 @@ x-logging: &default-logging
 #   light  Xmx128 — api-gateway, audit-log, notification
 #   medium Xmx160 — user, business, content, billing
 #   heavy  Xmx192 — security, generative-orchestration
-# Сумма лимитов 9 сервисов ≈ 3.3 ГБ (фактическое потребление ≈ 2.4 ГБ).
-# Свободный слот под 10-й сервис: medium + 384M.
+# Сумма лимитов 10 сервисов ≈ 3.6 ГБ (фактическое потребление ≈ 2.7 ГБ).
+# 10-й слот занят social-integration-service (light, Xmx128).
+# ----------------------------------------------------------------------------
+
+# --- Публичные URL (имя = назначение) ----------------------------------------
+# *_PUBLIC_BASE_URL — публичный префикс бакета MinIO через gateway-роут /s3/**:
+#   CONTENT_ASSETS_PUBLIC_BASE_URL       — content-service (PDF, брендинг)
+#   USER_AVATARS_PUBLIC_BASE_URL         — user-service (аватары)
+#   GEN_ORCHESTRATION_MEDIA_PUBLIC_BASE_URL — gen-ort (медиа постов)
+# Старые имена (CONTENT_MINIO_PUBLIC_BASE_URL, USER_MINIO_PUBLIC_BASE_URL,
+# MINIO_PUBLIC_BASE_URL) поддерживаются как fallback, пока .env на сервере и
+# GitHub-секреты не переименованы.
+# SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL — callback, который регистрируется в
+# OAuth-приложении провайдера (VK); SIS_OAUTH_FRONTEND_RETURN_URL — куда вернуть
+# браузер после привязки.
 # ----------------------------------------------------------------------------
 
 networks:
@@ -90,9 +103,10 @@ services:
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-${DB_PASSWORD}}
       - POSTGRES_USER=${POSTGRES_USER:-ETA_DBUser}
       - SERVER_TAILSCALE_IP=${SERVER_TAILSCALE_IP}
+      - INTERNAL_API_SECRET=${INTERNAL_API_SECRET}
       - MINIO_ACCESS_KEY=${USER_MINIO_ACCESS_KEY:-user-service-user}
       - MINIO_SECRET_KEY=${USER_MINIO_SECRET_KEY:-usr-strong-pass}
-      - USER_MINIO_PUBLIC_BASE_URL=${USER_MINIO_PUBLIC_BASE_URL:-https://api.ucust.n4d3sh1k4.site/s3/user-service/}
+      - USER_AVATARS_PUBLIC_BASE_URL=${USER_AVATARS_PUBLIC_BASE_URL:-${USER_MINIO_PUBLIC_BASE_URL:-https://api.ucust.ru/s3/user-service/}}
     networks:
       - ucust-net
     restart: unless-stopped
@@ -135,7 +149,7 @@ services:
       - MINIO_ENDPOINT=${MINIO_ENDPOINT:-http://minio:9000}
       - MINIO_ACCESS_KEY=${CONTENT_MINIO_ACCESS_KEY:-content-service-user}
       - MINIO_SECRET_KEY=${CONTENT_MINIO_SECRET_KEY:-ct-strong-pass}
-      - MINIO_PUBLIC_BASE_URL=${CONTENT_MINIO_PUBLIC_BASE_URL:-https://api.ucust.n4d3sh1k4.site/s3/content-service}
+      - CONTENT_ASSETS_PUBLIC_BASE_URL=${CONTENT_ASSETS_PUBLIC_BASE_URL:-${CONTENT_MINIO_PUBLIC_BASE_URL:-https://api.ucust.ru/s3/content-service}}
     networks:
       - ucust-net
     restart: unless-stopped
@@ -155,6 +169,47 @@ services:
       - JAVA_TOOL_OPTIONS=-Xms64m -Xmx128m -Xss512k -XX:MaxMetaspaceSize=192m -XX:ReservedCodeCacheSize=64m --enable-native-access=ALL-UNNAMED -XX:+ExitOnOutOfMemoryError
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-${DB_PASSWORD}}
       - POSTGRES_USER=${POSTGRES_USER:-ETA_DBUser}
+    networks:
+      - ucust-net
+    restart: unless-stopped
+    logging: *default-logging
+    deploy:
+      resources:
+        limits:
+          memory: 288M
+
+  social-integration-service:
+    image: ghcr.io/n4d3sh1k4-ucust-developing/social-integration-service:latest
+    container_name: social-integration-service-ucust
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - RABBITMQ_USER=${RABBITMQ_USER:-service-user}
+      - RABBITMQ_PASS=${RABBITMQ_PASS:-servicepassword}
+      - JAVA_TOOL_OPTIONS=-Xms64m -Xmx128m -Xss512k -XX:MaxMetaspaceSize=192m -XX:ReservedCodeCacheSize=64m --enable-native-access=ALL-UNNAMED -XX:+ExitOnOutOfMemoryError
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-${DB_PASSWORD}}
+      - POSTGRES_USER=${POSTGRES_USER:-ETA_DBUser}
+      # Проверка владельца проекта при привязке соцсети.
+      - BUSINESS_SERVICE_URI=${BUSINESS_SERVICE_URI:-http://business-service:8104}
+      - SIS_VERIFY_PROJECT_OWNERSHIP=${SIS_VERIFY_PROJECT_OWNERSHIP:-true}
+      # Внутренний S2S-контур публикации (тот же секрет, что у gen-ort/billing).
+      - INTERNAL_API_SECRET=${INTERNAL_API_SECRET}
+      # AES-256 ключ для токенов соцсетей (base64, 32 байта). Без него сервис
+      # не стартует в prod-профиле — это защита от хранения токенов открытым текстом.
+      - SIS_TOKEN_ENCRYPTION_KEY=${SIS_TOKEN_ENCRYPTION_KEY}
+      - SIS_TOKEN_KEY_ID=${SIS_TOKEN_KEY_ID:-k1}
+      # Telegram Bot API недоступен из RU-сети напрямую — обычно http://xray:1080.
+      - TELEGRAM_BOT_PROXY=${TELEGRAM_BOT_PROXY:-http://xray:1080}
+      # Бот по умолчанию принадлежит основному бэкенду (SIS/GOS), а не AI-контуру.
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      # VK OAuth-приложение для привязки сообществ. Если отдельного приложения
+      # нет, используются те же VK_CLIENT_ID/SECRET, что у security-service.
+      - SIS_VK_CLIENT_ID=${SIS_VK_CLIENT_ID:-${VK_CLIENT_ID:-}}
+      - SIS_VK_CLIENT_SECRET=${SIS_VK_CLIENT_SECRET:-${VK_CLIENT_SECRET:-}}
+      - SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL=${SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL:-${SIS_OAUTH_CALLBACK_BASE_URL:-https://api.ucust.ru/api/v0/social/oauth}}
+      - SIS_OAUTH_FRONTEND_RETURN_URL=${SIS_OAUTH_FRONTEND_RETURN_URL:-${SIS_OAUTH_FRONTEND_CALLBACK_URL:-https://ucust.ru/settings/social}}
+      - SIS_OAUTH_ALLOWED_FRONTEND_REDIRECTS=${SIS_OAUTH_ALLOWED_FRONTEND_REDIRECTS:-}
+      # Сервис сам создаёт свою БД, если её нет (нужен POSTGRES_USER с CREATEDB).
+      - DB_AUTO_CREATE=${DB_AUTO_CREATE:-true}
     networks:
       - ucust-net
     restart: unless-stopped
@@ -234,13 +289,15 @@ services:
       # Переопределять только для отладки (напр. направить в staging).
       - BUSINESS_SERVICE_URI=${BUSINESS_SERVICE_URI:-http://business-service:8104}
       - BILLING_SERVICE_URI=${BILLING_SERVICE_URI:-http://billing-service:8106}
+      - USER_SERVICE_URI=${USER_SERVICE_URI:-http://user-service:8102}
+      - SOCIAL_INTEGRATION_SERVICE_URI=${SOCIAL_INTEGRATION_SERVICE_URI:-http://social-integration-service:8110}
       - AI_SERVICE_URI=${AI_SERVICE_URI}
       - AI_ORCHESTRATOR_ENDPOINT=${AI_ORCHESTRATOR_ENDPOINT}
       - INTERNAL_API_SECRET=${INTERNAL_API_SECRET}
       - MINIO_ENDPOINT=${MINIO_ENDPOINT:-http://minio:9000}
       - MINIO_ACCESS_KEY=${GEN_ORCHESTRATION_MINIO_ACCESS_KEY:-generative-orchestration-user}
       - MINIO_SECRET_KEY=${GEN_ORCHESTRATION_MINIO_SECRET_KEY:-gen-strong-pass}
-      - MINIO_PUBLIC_BASE_URL=${MINIO_PUBLIC_BASE_URL}
+      - GEN_ORCHESTRATION_MEDIA_PUBLIC_BASE_URL=${GEN_ORCHESTRATION_MEDIA_PUBLIC_BASE_URL:-${MINIO_PUBLIC_BASE_URL:-https://api.ucust.ru/s3/generative-orchestration}}
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
       - TELEGRAM_BOT_PROXY=${TELEGRAM_BOT_PROXY:-http://xray:1080}
     networks:

@@ -16,6 +16,7 @@
 | **security-service** | `8101` | Регистрация, логин (JWT access + refresh), OAuth2 (Яндекс), верификация email, сброс пароля, блокировка аккаунта. |
 | **user-service** | `8102` | CRUD профилей пользователей, аватарки (MinIO), слушает `UserCreatedEvent` из RabbitMQ. |
 | **business-service** | `8104` | CRUD проектов (бизнес-идеи), логотипы (MinIO). |
+| **social-integration-service** | `8110` | Привязки соцсетей, шифрование токенов (AES-GCM), доставка постов (Telegram Bot API). Планирование остаётся в GOS. |
 | **notification-service** | `8103` | Email-уведомления (подтверждение регистрации, сброс пароля, блокировка). RabbitMQ consumer. |
 ---
 

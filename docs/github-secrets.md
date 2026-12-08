@@ -5,7 +5,7 @@
 
 | Где | Репозиторий | Workflow | Что делает |
 |---|---|---|---|
-| **Бэкенд** | `N4d3sh1k4-UCust-Developing/UCust-Backend` | `.github/workflows/main.yml` | собирает 9 образов и деплоит приложение в `~/projects/ucust` |
+| **Бэкенд** | `N4d3sh1k4-UCust-Developing/UCust-Backend` | `.github/workflows/main.yml` | собирает 10 образов и деплоит приложение в `~/projects/ucust` |
 | **OPS** | `N4d3sh1k4-UCust-Developing/ops` | `.github/workflows/deploy.yml` | поднимает PostgreSQL / RabbitMQ / MinIO, создаёт БД |
 
 Задаются в **Settings → Secrets and variables → Actions** соответствующего
@@ -40,7 +40,7 @@
 | `YANDEX_CLIENT_ID` / `YANDEX_CLIENT_SECRET` | security | OAuth Яндекса (веб + mobile) |
 | `VK_CLIENT_ID` / `VK_CLIENT_SECRET` | security | OAuth VK |
 | `GEO_API_URL` | security | `http://ip-api.com/json/{ip}?lang=ru&fields=status,country,city` — claim `city` |
-| `INTERNAL_API_SECRET` | gen-ort (исходящие к AI + входящий callback), billing (`/internal/quota/*`), AI-контур | общий S2S-секрет `X-Internal-Secret`. Должен **совпадать** с `.env` AI-контура. Пустой = 401 на `/internal/**` и блокировка квот |
+| `INTERNAL_API_SECRET` | gen-ort (исходящие к AI + callback), billing (`/internal/quota/*`), user-service (`/internal/users/*`), social-integration (`/internal/**`), AI-контур | общий S2S-секрет `X-Internal-Secret`. Должен **совпадать** с `.env` AI-контура. Пустой = 401 на `/internal/**`, блокировка квот/фичей и публикации |
 | `AI_ORCHESTRATOR_ENDPOINT` | gen-ort | база Единого Шлюза: `http://10.0.0.2:8000` (без пути) |
 | `SUPPORT_EMAIL` | notification | `support@ucust.com` |
 | `FRONTEND_URL` | notification | `https://ucust.ru` — ссылки в письмах |
@@ -52,19 +52,24 @@
 | `MAIL_FROM` | notification | `contact@n4d3sh1k4.site` |
 | `MAIL_FROM_NAME` | notification | отображаемое имя, дефолт `UCust` |
 | `CONTENT_MINIO_ACCESS_KEY` | content-service | `content-service-user` |
-| `CONTENT_MINIO_SECRET_KEY` | content-service | пароль этого юзера (`ct-strong-pass` в `minio-init`) |
-| `CONTENT_MINIO_PUBLIC_BASE_URL` | content-service | `https://api.ucust.n4d3sh1k4.site/s3/content-service` |
+| `CONTENT_MINIO_SECRET_KEY` | content-service | пароль этого юзера; должен совпадать с ops-репозиторием |
 | `GEN_ORCHESTRATION_MINIO_ACCESS_KEY` | gen-ort (медиа постов) | `generative-orchestration-user` (scoped-юзер из `minio-init`) |
-| `GEN_ORCHESTRATION_MINIO_SECRET_KEY` | gen-ort (медиа постов) | пароль этого юзера (`gen-strong-pass` в `minio-init`) |
-| `USER_MINIO_ACCESS_KEY` / `USER_MINIO_SECRET_KEY` | user-service (аватары) | `user-service-user` / `usr-strong-pass` |
-| `BUSINESS_MINIO_ACCESS_KEY` / `BUSINESS_MINIO_SECRET_KEY` | business-service (логотипы) | `business-service-user` / `bus-strong-pass` |
+| `GEN_ORCHESTRATION_MINIO_SECRET_KEY` | gen-ort (медиа постов) | пароль этого юзера; должен совпадать с ops-репозиторием |
+| `USER_MINIO_ACCESS_KEY` / `USER_MINIO_SECRET_KEY` | user-service (аватары) | `user-service-user` / пароль; должен совпадать с ops-репозиторием |
+| `BUSINESS_MINIO_ACCESS_KEY` / `BUSINESS_MINIO_SECRET_KEY` | business-service (логотипы) | `business-service-user` / пароль; должен совпадать с ops-репозиторием |
 
 ## Secrets — необязательные
 
 | Переменная | Где используется | Значение / формат |
 |---|---|---|
-| `TELEGRAM_BOT_TOKEN` | gen-ort (verify канала) | токен любого бота из @BotFather. Без него verify идёт через `t.me`, что из RU-сети не работает |
+| `TELEGRAM_BOT_TOKEN` | gen-ort (verify канала), social-integration (бот по умолчанию) | токен любого бота из @BotFather. Основной бэкенд владеет токеном; AI-контуру он больше не нужен. Админ может переопределить через `/admin/social/telegram/bot` |
 | `TELEGRAM_BOT_PROXY` | gen-ort (verify канала) | HTTP-прокси, дефолт `http://xray:1080` (xray в app-стеке) |
+| `SIS_TOKEN_ENCRYPTION_KEY` | social-integration-service | AES-256 ключ (base64 от 32 байт) для токенов соцсетей. Без него prod-профиль не стартует. Генерировать: `openssl rand -base64 32` |
+| `SIS_TOKEN_KEY_ID` | social-integration-service | repository variable, идентификатор активного ключа, дефолт `k1`; при ротации старый ключ добавляется в `retired-keys` |
+| `SIS_VK_CLIENT_ID` / `SIS_VK_CLIENT_SECRET` | social-integration-service | OAuth-приложение VK для привязки сообществ (scope `groups,offline`). Не заданы → используются `VK_CLIENT_ID/SECRET` |
+| `SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL` | social-integration-service | публичный callback SIS, который регистрируется в OAuth-приложении провайдера: `https://api.ucust.ru/api/v0/social/oauth` (старое имя `SIS_OAUTH_CALLBACK_BASE_URL` — fallback) |
+| `SIS_OAUTH_FRONTEND_RETURN_URL` | social-integration-service | куда вернуть браузер после OAuth: `https://ucust.ru/settings/social` (старое имя `SIS_OAUTH_FRONTEND_CALLBACK_URL` — fallback) |
+| `CONTENT_MINIO_PUBLIC_BASE_URL` | content-service | **устарело**: старое имя публичного URL бакета контента. Работает как fallback для variable `CONTENT_ASSETS_PUBLIC_BASE_URL`; после её создания секрет можно удалить |
 
 `GITHUB_TOKEN` создавать не нужно — выдаётся Actions автоматически (login в `ghcr.io`).
 
@@ -76,7 +81,11 @@
 | `APP_OAUTH2_REDIRECT_URI` | нет | redirect URI для Яндекс/VK OAuth2: `https://api.ucust.ru/api/v0/login/oauth2/code/{registrationId}`. Должен быть зарегистрирован в консолях провайдеров. Не задан → дефолт из `security-service/application-prod.yml` |
 | `POSTGRES_USER` | нет | дефолт `ETA_DBUser`; должен совпадать с `POSTGRES_USER` в ops |
 | `RABBITMQ_USER` | нет | дефолт `service-user`; должен совпадать с `RABBITMQ_USER` в ops |
-| `MINIO_PUBLIC_BASE_URL` | нет | публичный URL бакета медиа: `https://api.ucust.n4d3sh1k4.site/s3/generative-orchestration`; должен быть доступен AI-контуру |
+| `GEN_ORCHESTRATION_MEDIA_PUBLIC_BASE_URL` | нет | публичный URL бакета медиа: `https://api.ucust.ru/s3/generative-orchestration`; должен быть доступен AI-контуру. Старое имя `MINIO_PUBLIC_BASE_URL` — fallback |
+| `USER_AVATARS_PUBLIC_BASE_URL` | нет | публичный URL бакета аватаров: `https://api.ucust.ru/s3/user-service/` (со слэшем на конце). Старое имя `USER_MINIO_PUBLIC_BASE_URL` — fallback |
+| `CONTENT_ASSETS_PUBLIC_BASE_URL` | нет | публичный URL бакета контента: `https://api.ucust.ru/s3/content-service`. Старое имя-секрет `CONTENT_MINIO_PUBLIC_BASE_URL` — fallback |
+| `SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL` | нет | публичный callback SIS, регистрируемый в OAuth-приложении VK: `https://api.ucust.ru/api/v0/social/oauth` |
+| `SIS_OAUTH_FRONTEND_RETURN_URL` | нет | возврат браузера после привязки: `https://ucust.ru/settings/social` |
 
 ## Не идут через Actions (только `.env` на сервере)
 
@@ -93,8 +102,10 @@
 | Пустой | Последствие |
 |---|---|
 | `AI_ORCHESTRATOR_ENDPOINT` | все генерации/анализы падают (`AI orchestrator execution failed`) |
-| `INTERNAL_API_SECRET` | billing отдаёт 401 на `/internal/**` → квоты не проверяются, генерация блокируется; callback контура не проходит |
-| `TELEGRAM_BOT_TOKEN` | verify Telegram → fallback `t.me` → `verified: false` из RU-сети |
+| `INTERNAL_API_SECRET` | billing отдаёт 401 на `/internal/**` → квоты не проверяются; user-service 401 → ручное создание постов всегда `403`; SIS 401 → публикация не проходит |
+| `TELEGRAM_BOT_TOKEN` | SIS: привязка/публикация без пользовательского токена; GOS: verify Telegram → fallback `t.me` → `verified: false` из RU-сети |
+| `SIS_TOKEN_ENCRYPTION_KEY` | social-integration-service не стартует (prod strict) → привязки соцсетей и публикация недоступны |
+| `SIS_TOKEN_KEY_ID` | пусто → `k1`; менять только вместе с ключом, иначе новые токены не расшифруются |
 | `CONTENT_MINIO_*` | content-service стартует, но загрузка PDF/логотипа падает (compose подставит дефолт `content-service-user`, если секрет передан пустым) |
 
 `AI_SERVICE_URI` в коде **не используется** (остаток от удалённого
@@ -118,6 +129,10 @@
 | `RABBITMQ_USER` | нет | `rabbitmq` | дефолт `service-user`; совпадает с `RABBITMQ_USER` бэкенда |
 | `RABBITMQ_PASS` | да | `rabbitmq` | пароль `service-user`; сервисы читают тот же `RABBITMQ_PASS` |
 | `MINIO_ROOT_PASSWORD` | да | `minio` | пароль root MinIO. Приложение ходит под scoped-юзерами, поэтому менять синхронно с бэкендом нужно только если root используется где-то ещё |
+| `USER_MINIO_ACCESS_KEY` / `USER_MINIO_SECRET_KEY` | да | `minio-init` | scoped-юзер `user-service-user`; **равен** одноимённым секретам app-репозитория |
+| `BUSINESS_MINIO_ACCESS_KEY` / `BUSINESS_MINIO_SECRET_KEY` | да | `minio-init` | scoped-юзер `business-service-user`; **равен** app-репозиторию |
+| `CONTENT_MINIO_ACCESS_KEY` / `CONTENT_MINIO_SECRET_KEY` | да | `minio-init` | scoped-юзер `content-service-user`; **равен** app-репозиторию |
+| `GEN_ORCHESTRATION_MINIO_ACCESS_KEY` / `GEN_ORCHESTRATION_MINIO_SECRET_KEY` | да | `minio-init` | scoped-юзер `generative-orchestration-user`; **равен** app-репозиторию |
 
 ## Дефолты compose (в CI не передаются)
 

@@ -119,8 +119,8 @@ for c in $(docker ps --format '{{.Names}}' | grep ucust); do
 done
 
 # публичный контент (без JWT)
-curl -s https://api.ucust.n4d3sh1k4.site/api/v0/content/faq | head -c 300
-curl -s https://api.ucust.n4d3sh1k4.site/api/v0/content/legal | head -c 300
+curl -s https://api.ucust.ru/api/v0/content/faq | head -c 300
+curl -s https://api.ucust.ru/api/v0/content/legal | head -c 300
 
 # тарифы: 5 штук, включая ADMIN
 docker exec postgres-db-ucust psql -U ETA_DBUser -d billing_service_db -tAc \

@@ -16,6 +16,8 @@
 
 **Итого через gateway:** 119 API-методов (33 security + 7 user + 11 business + 16 billing + 36 GOS + 16 content).
 **Admin-методов с `ROLE_ADMIN`: 53** (27 было + P0 2026-10-07 + P1 2026-10-08: биллинг 6, проекты 2, посты 3, задачи 3 + content 2026-10-10: FAQ 3, documents 3, footer 4, brand 2).
+**2026-11-18:** добавлен `social-integration-service`: 11 пользовательских + 9 admin + 5 internal
+(см. §9); admin-методов стало ~62, gateway-методов ~139.
 
 ---
 
@@ -67,10 +69,13 @@
 
 **content-service (2026-10-10, см. §8):** 12 admin-эндпоинтов — FAQ (3), documents (3), footer (4), brand (2).
 
-**Тарифы (не под `/admin/**`, но с ролью):** `GET /api/v0/tariffs[/{id}]` — публичный
+**Тарифы:** `GET /api/v0/tariffs/public` и `GET /api/v0/tariffs/showcase` — публичные
 (`billing-tariffs-public`, GET-only, заголовки `X-User-Id`/`X-User-Roles` срезаются);
+`GET /api/v0/tariffs/available` — для вошедшего пользователя (`billing-tariffs-available`,
+auth-фильтр); полный `GET /api/v0/tariffs[/{id}]` — только GEN_ADMIN (`billing-tariffs-read`
++ `hasRole("GEN_ADMIN")` в `billing-service SecurityConfig`);
 `POST/PUT/DELETE /api/v0/tariffs[/{id}]` — через `billing-tariffs-admin` (auth-фильтр gateway)
-**и** `hasRole("ADMIN")` в `billing-service SecurityConfig`. Это баги §2 №1 и №7.
+**и** `hasRole("GEN_ADMIN")` в `billing-service SecurityConfig`.
 
 **Инфра-роуты за `adminAuthFilter`** (ROLE_ADMIN + JWT): `GET /v3/api-docs/swagger-config`,
 `/admin/swagger/**`, `/admin/api-docs/{security|user|business|billing|generative-orchestration-service|content-service}`,
@@ -151,7 +156,7 @@
 | `Post` (GOS) | self 13 эндпоинтов; admin 4 — по id/projectId | Глобальный список с фильтрами (модерационная очередь); publish/reject | ✅ **P1 2026-10-08** (`GET /admin/orchestration/posts?status=&userId=&projectId=`, `POST .../publish`, `POST .../reject`) |
 | `UserSubscription` | self `GET /quota/me/tariff`, `POST /quota/me/purchase`; admin — по одному userId | Список всех подписок, отмена, продление, история | ✅ **P1 2026-10-08** (список + `DELETE` cancel + `POST .../extend`). Не сделано: история изменений; **в billing нет ни одного `@Scheduled`** (ручной reset квот) |
 | `UsageCounter` (квоты) | только агрегатом в `GET /quota/me/tariff` | `GET /admin/billing/quota/{userId}`, `.../usage/{userId}`, ручной reset | ✅ **P1 2026-10-08** |
-| `Tariff` | self `GET /tariffs[/{id}]`; `POST/PUT/DELETE /tariffs` | `/admin/billing/tariffs` как отдельный путь | ✅ **CRUD работает 2026-10-07** через `POST/PUT/DELETE /api/v0/tariffs[/{id}]` (см. §2 №1, №7) |
+| `Tariff` | self `GET /tariffs/available` (только `availableForUsers != false`); полный список/по id — GEN_ADMIN; `POST/PUT/DELETE /tariffs` | `/admin/billing/tariffs` как отдельный путь | ✅ **CRUD работает 2026-10-07**; с 2026-11-14 полный `GET /tariffs[/{id}]` закрыт GEN_ADMIN, для витрины — `/tariffs/showcase` (см. AGENTS §22) |
 | `Ban` | admin-эндпоинты есть (6 шт.) | Уведомление о бане, self-проверка | ✅ **вход блокируется 2026-10-07** (`requireNotBanned` во всех точках входа); публикации события в `createBan` по-прежнему нет |
 | `User` (роли/статус) | — | Расширенный `GET /admin/accounts/{id}` (email, provider, все провайдеры, роли, enabled/lockTime/failedAttempts, активный бан); `PUT .../roles`; `POST/DELETE .../block` | ✅ **сделано 2026-10-07**. Не сделано: **дата регистрации** (колонки `created_at` нет ни в `users`, ни в `user_profile` — нужна миграция + бэкфилл), «разблокировать по rate-limit» (нет метода) |
 
@@ -188,7 +193,7 @@
 ### Биллинг
 | Эндпоинт | Стадия |
 |---|---|
-| `GET/POST/PUT/DELETE /tariffs[/{id}]` (через gateway `/api/v0/tariffs`) | ✅ работает (2026-10-07, §2 №1/№7) — отдельного `/admin/billing/tariffs` пути нет |
+| `GET/POST/PUT/DELETE /tariffs[/{id}]` (через gateway `/api/v0/tariffs`) | ✅ работает (2026-10-07, §2 №1/№7); полный `GET` — GEN_ADMIN, для пользователя — `GET /tariffs/available` (2026-11-14) — отдельного `/admin/billing/tariffs` пути нет |
 | `GET /admin/billing/subscriptions?active=&tariffId=&page=` | ✅ **P1 2026-10-08** (`listSubscriptions` по `UserSubscriptionRepository`) |
 | `DELETE /admin/billing/subscriptions/{userId}` — отмена | ✅ **P1 2026-10-08** (soft-cancel: `paid=false`, FREE остаётся активной) |
 | `POST /admin/billing/subscriptions/{userId}/extend` | ✅ **P1 2026-10-08** (`?months=1..120`, `paid=true` + `nextResetDate` += месяцев) |
@@ -357,3 +362,73 @@ PDF-документы и бренд-ассеты раздаются публи�
 загружаются через `/admin/content/footer/icon` и хранятся в `footer/icons/{uuid}.webp`.
 Сиды FAQ/футера/брендбука — `DataInitializer`. Тесты сервиса: `FooterIconServiceTest` (6),
 `FooterServiceTest` (4), `WebpImageConverterTest` (2); сборка `content-service` — `BUILD SUCCESSFUL`.
+
+---
+
+## 9. social-integration-service — привязки и публикация (2026-11-18)
+
+Новый сервис `social-integration-service` (`:8110`, DB `social_integration_service_db`).
+Планирование остаётся в GOS, SIS владеет аккаунтами, токенами и доставкой.
+
+**Пользовательские** (gateway `social-integration-private` → `/social/**`, JWT):
+
+| # | Метод | Путь через gateway | Что делает |
+|---|---|---|---|
+| 1 | GET | `/api/v0/social/accounts?projectId=` | Привязки текущего пользователя, без токенов |
+| 2 | POST | `/api/v0/social/accounts` | Привязать канал/группу; для Telegram `accessToken` опционален (бот по умолчанию) |
+| 3 | DELETE | `/api/v0/social/accounts/{id}` | Отвязать → 204 |
+| 4 | POST | `/api/v0/social/accounts/{id}/verify` | Перепроверить права бота/токен |
+| 5 | POST | `/api/v0/social/accounts/telegram/discover` | `getUpdates`-поиск чатов, где уже есть бот (токен опционален) |
+| 6 | GET | `/api/v0/social/publications/{id}` | Статус попытки публикации |
+| 7 | GET | `/api/v0/social/posts/{postId}/publications` | История доставки поста |
+| 8 | POST | `/api/v0/social/oauth/{platform}/authorize` | Начать OAuth (VK; OK/MAX — 501) |
+| 9 | GET | `/api/v0/social/oauth/{platform}/accounts?token=` | Сообщества после OAuth |
+| 10 | POST | `/api/v0/social/oauth/{platform}/connect` | Привязать выбранное сообщество |
+
+Публичный callback OAuth (роут `social-oauth-callback-public`, без JWT, state/PKCE):
+`GET /api/v0/social/oauth/{platform}/callback?code&state` → 302 на фронт либо JSON.
+
+**Внутренние** (`/internal/**`, `X-Internal-Secret`, raw-body):
+
+| Метод | Путь | Что делает |
+|---|---|---|
+| POST | `/internal/publications` | Идемпотентная публикация |
+| GET | `/internal/publications/{id}` | Статус попытки |
+| GET | `/internal/publications?postId=` | Попытки поста |
+| POST | `/internal/publications/{id}/retry` | Повторить неудачную попытку |
+| GET | `/internal/social/accounts?projectId=&platform=` | Привязки проекта для GOS/аналитики, без токенов |
+
+**Admin** (gateway `social-integration-admin` → `/admin/social/**`, GEN_ADMIN/ADMIN):
+
+| # | Метод | Путь через gateway | Что делает |
+|---|---|---|---|
+| 1 | GET | `/api/v0/admin/social/accounts?userId=&projectId=` | Все привязки |
+| 2 | GET | `/api/v0/admin/social/accounts/{id}` | Привязка по id |
+| 3 | POST | `/api/v0/admin/social/accounts/{id}/verify` | Принудительная проверка |
+| 4 | PATCH | `/api/v0/admin/social/accounts/{id}/status` | Статус: ACTIVE/UNVERIFIED/REAUTH_REQUIRED/REVOKED/DISABLED |
+| 5 | DELETE | `/api/v0/admin/social/accounts/{id}` | Принудительно отвязать → 204 |
+| 6 | GET | `/api/v0/admin/social/telegram/bot` | Статус бота по умолчанию: `{configured, source: DATABASE/ENV/NONE, botId, username, tokenHint}` |
+| 7 | PUT | `/api/v0/admin/social/telegram/bot` | Задать/ротировать токен (шифруется в БД; ответ без токена) |
+| 8 | DELETE | `/api/v0/admin/social/telegram/bot` | Удалить админское переопределение → fallback на env |
+| 9 | POST | `/api/v0/admin/social/telegram/bot/verify` | `getMe`: проверить токен и вернуть botId/username |
+
+**Бот по умолчанию:** токен принадлежит основному бэкенду — `TELEGRAM_BOT_TOKEN`
+(`sis.telegram.bot-token`), админ может переопределить его через API (AES-GCM, key id).
+AI-контуру этот токен больше не нужен.
+
+**Тесты:** SIS — 88 (включая `TelegramBotService` 5, `AdminTelegramBotController` 4,
+`AdminSocialAccountController` 4, default-bot connect/discover/publish 3); GOS — `ChannelAnalysisService` +4,
+`SocialIntegrationClient` +1. Полный прогон GOS: 297 тестов, 16 прежних падений в prompt/media-тестах
+(не связаны с SIS).
+
+---
+
+## 10. GOS: варианты текста, редактирование и ручное создание поста (2026-11-18)
+
+- `Post` хранит `text` (legacy/primary), `textHtml`, `textMarkdown`, `textPlain`, `parseMode`.
+- `PostFactory` сохраняет все варианты из `telegram_html`/`post_text_html`, `post_text_tg_markdown`/`telegram_markdown`, `post_text`/`text`/`text_content`/`vk_text`.
+- `PATCH /api/v0/orchestration/posts/{id}` принимает `text`, `textHtml`, `textMarkdown`, `textPlain`, `parseMode`; при изменении `text` старые варианты очищаются.
+- `POST /api/v0/orchestration/posts` — ручное создание без AI (`CreateManualPostRequest`); проект проверяется по владельцу, квота AI не расходуется; `DRAFT`, при `scheduledAt` — `SCHEDULED`.
+- Флаг `manualPostCreationEnabled` хранится в `user_profile`; админ включает/выключает через `PATCH /api/v0/admin/users/{userId}/manual-post-creation {enabled}`. GOS проверяет его через `GET /internal/users/{userId}/manual-post-creation` (X-Internal-Secret) и при `false` отдаёт `403 MANUAL_POST_CREATION_DISABLED`.
+- Публикатор выбирает: явный `parseMode` → `textHtml` (HTML) → `textMarkdown` (MARKDOWNV2) → `text`/`textPlain`.
+- Тесты: `PostFactory` variants, `GenerationService` manual/update, `PostPublisher.contentFor` — зелёные; полный GOS 297 тестов, 16 прежних падений в prompt/media-тестах.

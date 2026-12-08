@@ -28,3 +28,6 @@
 [submodule "audit-log-service"]
 	path = audit-log-service
 	url = https://github.com/N4d3sh1k4-UCust-Developing/audit-log-service.git
+[submodule "social-integration-service"]
+	path = social-integration-service
+	url = https://github.com/N4d3sh1k4-UCust-Developing/social-integration-service.git
