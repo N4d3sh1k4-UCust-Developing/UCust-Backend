@@ -417,7 +417,8 @@ Microservices on Spring Boot 4 / Java 25:
 - **Реконсиляция зависших:** `PostPublishScheduler.reconcileStalePublications` (раз в 60 с) смотрит посты `CONFIRMED/SCHEDULED/FAILED` с `publish_attempts>0`, вызывает `GenerationService.reconcilePublication` и переводит в `PUBLISHED`, не отправляя ничего в Telegram.
 - **SIS: один пост — одна успешная доставка на площадку.** `PublicationService.publish` сначала ищет `PUBLISHED`-попытку по `postId+platform` и возвращает её даже при другом idempotency key; новая версия публикуется только новым `postId` (`republishPost` создаёт новый пост).
 - **Остаточные дубли:** уже отправленные ранее сообщения (8258/8259) автоматически не удаляются — лишнее можно удалить в Telegram вручную. Пост после деплоя будет переведён в `PUBLISHED` реконсиляцией.
-- **Тесты:** SIS 146 (добавлен кейс «уже опубликован с другим ключом»), GOS 356 с теми же 14 прежними падениями (`AsyncGenerationServiceTest`, `PostRegenerationServiceTest`); новые тесты `PostPublisher` (уже опубликован / потерянный ответ) и `PostPublishScheduler.reconcileStalePublications` зелёные.
+- **Бот-в-бота:** `USER_BOT_TO_BOT_DISABLED` означает, что целью публикации выбран **чат с ботом** (в БД был `@UcustAiPublisher_bot`, `account_type=CHAT`), а Telegram запрещает ботам писать другим ботам. `TelegramApiClient` теперь отдаёт отдельный код `TELEGRAM_BOT_TO_BOT_DISABLED`, `TelegramAccountVerifier` отклоняет private-чат с `*_bot` при привязке, фронт показывает понятный текст. Старую привязку нужно удалить и подключить канал/группу.
+- **Тесты:** SIS 148 (добавлены `USER_BOT_TO_BOT_DISABLED` в API-клиенте и private-чат с ботом в верификаторе), GOS 356 с теми же 14 прежними падениями (`AsyncGenerationServiceTest`, `PostRegenerationServiceTest`); новые тесты `PostPublisher` (уже опубликован / потерянный ответ) и `PostPublishScheduler.reconcileStalePublications` зелёные.
 
 ## Local Development
 
