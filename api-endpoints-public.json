@@ -1762,6 +1762,26 @@
             }
           ]
         },
+        "TelegramBotInfoController": {
+          "tag": "Telegram Bot",
+          "basePath": "/social/telegram",
+          "gatewayPattern": "/api/v0/social/telegram/bot",
+          "note": "Пользовательские данные бота по умолчанию для экрана подключения канала. Токен и tokenHint не возвращаются.",
+          "endpoints": [
+            {
+              "method": "GET",
+              "path": "/api/v0/social/telegram/bot",
+              "summary": "Данные бота Telegram для подключения канала",
+              "auth": "Bearer",
+              "response": "ApiResponse<TelegramBotInfoResponse> { configured, botId, username, displayName, botUrl, addToChannelUrl, addToGroupUrl, channelRequirements[], groupRequirements[], error }",
+              "responses": [
+                { "status": 200, "description": "Данные бота. configured=false — бот не настроен; error — код причины. username/ссылки — null, если username не удалось получить" },
+                { "status": 401, "code": null, "body": "empty", "when": "gateway: нет/невалидный Bearer" },
+                { "status": 500, "code": "INTERNAL_SERVER_ERROR", "when": "необработанная ошибка" }
+              ]
+            }
+          ]
+        },
         "TelegramAvatarController": {
           "tag": "Аватарки Telegram-чатов",
           "basePath": "/social/telegram/avatar",
