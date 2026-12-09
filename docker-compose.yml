@@ -233,7 +233,7 @@ services:
       - SUPPORT_EMAIL=${SUPPORT_EMAIL}
       # Постоянный URL из админки: content-service/brand/email-logo.png.
       # Перезаписывается при загрузке нового логотипа, конфиг менять не нужно.
-      - EMAIL_LOGO_URL=${EMAIL_LOGO_URL:-https://i.imgur.com/huFpdnM.png}
+      - EMAIL_LOGO_URL=${EMAIL_LOGO_URL:-https://api.ucust.ru/s3/content-service/brand/email-logo.png}
       - FRONTEND_URL=${FRONTEND_URL}
       - MAIL_HOST=${MAIL_HOST:-sandbox.smtp.mailtrap.io}
       - MAIL_PORT=${MAIL_PORT:-587}

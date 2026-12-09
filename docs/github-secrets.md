@@ -84,6 +84,7 @@
 | `GEN_ORCHESTRATION_MEDIA_PUBLIC_BASE_URL` | нет | публичный URL бакета медиа: `https://api.ucust.ru/s3/generative-orchestration`; должен быть доступен AI-контуру. Старое имя `MINIO_PUBLIC_BASE_URL` — fallback |
 | `USER_AVATARS_PUBLIC_BASE_URL` | нет | публичный URL бакета аватаров: `https://api.ucust.ru/s3/user-service/` (со слэшем на конце). Старое имя `USER_MINIO_PUBLIC_BASE_URL` — fallback |
 | `CONTENT_ASSETS_PUBLIC_BASE_URL` | нет | публичный URL бакета контента: `https://api.ucust.ru/s3/content-service`. Старое имя-секрет `CONTENT_MINIO_PUBLIC_BASE_URL` — fallback |
+| `EMAIL_LOGO_URL` | нет | публичный URL логотипа для писем: `https://api.ucust.ru/s3/content-service/brand/email-logo.png`. Файл загружается в админке (content-service → брендбук, «Логотип для писем») и перезаписывается по постоянному ключу. Не задан → этот же URL в compose |
 | `SIS_OAUTH_PROVIDER_CALLBACK_BASE_URL` | нет | публичный callback SIS, регистрируемый в OAuth-приложении VK: `https://api.ucust.ru/api/v0/social/oauth` |
 | `SIS_OAUTH_FRONTEND_RETURN_URL` | нет | возврат браузера после привязки: `https://ucust.ru/settings/social` |
 

@@ -399,6 +399,15 @@ Microservices on Spring Boot 4 / Java 25:
 - **Важно про ретраи:** при таймауте Telegram мог успеть опубликовать сообщение, а SIS — нет. Повторная публикация в таком случае может дать дубль; сначала проверьте канал. Автоматический fallback на multipart при таймауте не делаем именно из-за этого.
 - **Тесты:** `:social-integration-service:test` — 145 тестов, зелёные (включая `timeout=5` и `failed to get HTTP URL content` → upload).
 
+### 33. Логотип писем из админки: `EMAIL_LOGO_URL` (2026-12-09)
+
+Админка обновляла email-логотип, файл реально загружался (`brand_assets.email_logo_url = https://api.ucust.ru/s3/content-service/brand/email-logo.png`, объект 50 КБ, HEAD 200), но письма продолжали использовать imgur. Причина: notification-service читает `EMAIL_LOGO_URL`, а в CI/`.env` переменная не передавалась, поэтому compose-дефолт оставался старым `https://i.imgur.com/huFpdnM.png` (в логе шаблона именно он).
+
+- **Дефолт в compose** заменён на `https://api.ucust.ru/s3/content-service/brand/email-logo.png`; CI `main.yml` передаёт `EMAIL_LOGO_URL` (`vars.EMAIL_LOGO_URL ||` этот URL).
+- **Как работает админка:** `PUT /admin/content/brand/email-logo` (content-service) перекодирует PNG/JPEG в PNG ≤640 px и кладёт по постоянному ключу `brand/email-logo.png`; URL не меняется, поэтому настраивать `EMAIL_LOGO_URL` нужно один раз.
+- **Кэш:** объект отдаётся с `Cache-Control: public, max-age=3600`, а URL постоянный — почтовые клиенты/прокси могут показывать старый логотип до часа после замены. Для мгновенного обновления нужен versioned URL (`?v=<emailLogoUpdatedAt>`), сейчас не реализовано.
+- **Тесты/проверки:** compose-конфиг валиден; `notification-service` не менялся.
+
 ## Local Development
 
 ```bash
