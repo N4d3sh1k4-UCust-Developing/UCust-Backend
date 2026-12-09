@@ -408,6 +408,17 @@ Microservices on Spring Boot 4 / Java 25:
 - **Кэш:** объект отдаётся с `Cache-Control: public, max-age=3600`, а URL постоянный — почтовые клиенты/прокси могут показывать старый логотип до часа после замены. Для мгновенного обновления нужен versioned URL (`?v=<emailLogoUpdatedAt>`), сейчас не реализовано.
 - **Тесты/проверки:** compose-конфиг валиден; `notification-service` не менялся.
 
+### 34. Публикация: таймаут SIS и рассинхрон статуса (2026-12-09)
+
+Пост `4657088f-...` (user `99fb1bdf-...`) реально ушёл в Telegram (сообщение 8258), но на сайте остался `SCHEDULED`: GOS читал ответ SIS 15 секунд и отдал `SOCIAL_INTEGRATION_UNAVAILABLE`, а SIS завершил отправку позже (13:01:54 против 13:01:47). При повторной публикации SIS успел отправить ещё одно сообщение (8259) — потому что idempotency key изменился (пост был обновлён), а GOS не сверял историю SIS.
+
+- **GOS → SIS read-timeout 15 с → 60 с** (`services.social-integration-service.read-timeout-ms`): загрузка 2 МБ через VPN-туннель занимает 20+ секунд.
+- **Сверка перед публикацией:** `PostPublisher.publish` читает `GET /internal/publications?postId=` и уже `PUBLISHED` площадки повторно не отправляет; после ошибки доставки история перечитывается — если SIS всё-таки доставил, публикация считается успешной.
+- **Реконсиляция зависших:** `PostPublishScheduler.reconcileStalePublications` (раз в 60 с) смотрит посты `CONFIRMED/SCHEDULED/FAILED` с `publish_attempts>0`, вызывает `GenerationService.reconcilePublication` и переводит в `PUBLISHED`, не отправляя ничего в Telegram.
+- **SIS: один пост — одна успешная доставка на площадку.** `PublicationService.publish` сначала ищет `PUBLISHED`-попытку по `postId+platform` и возвращает её даже при другом idempotency key; новая версия публикуется только новым `postId` (`republishPost` создаёт новый пост).
+- **Остаточные дубли:** уже отправленные ранее сообщения (8258/8259) автоматически не удаляются — лишнее можно удалить в Telegram вручную. Пост после деплоя будет переведён в `PUBLISHED` реконсиляцией.
+- **Тесты:** SIS 146 (добавлен кейс «уже опубликован с другим ключом»), GOS 356 с теми же 14 прежними падениями (`AsyncGenerationServiceTest`, `PostRegenerationServiceTest`); новые тесты `PostPublisher` (уже опубликован / потерянный ответ) и `PostPublishScheduler.reconcileStalePublications` зелёные.
+
 ## Local Development
 
 ```bash
