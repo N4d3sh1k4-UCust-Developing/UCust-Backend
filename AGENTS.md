@@ -442,6 +442,18 @@ Microservices on Spring Boot 4 / Java 25:
 - **Ограничения:** deep-link не выставляет права за пользователя (это делает Telegram), а `getUpdates` видит только свежие обновления и не работает при webhook — поэтому ручной режим обязателен.
 - **Тесты:** SIS 154 (4 кейса `TelegramBotService.info`: DB, ENV+getMe, нет токена, getMe упал), фронт 302 (`getTelegramBotInfo`), `tsc`/eslint/`npm run build` — чисто.
 
+### 37. Привязка OAuth-провайдеров к существующему аккаунту (2026-12-09)
+
+Модель данных уже разделяла аккаунт и способы входа: `users` (email/пароль) + `user_identities` (`provider`, `provider_user_id`, FK на user). Не хватало безопасного OAuth-link-флоу: обычный OAuth всегда логинил/создавал аккаунт по почте провайдера, а `link-social` требовал локальный пароль и принимал `providerUserId` от клиента.
+
+- **Одноразовый state в БД:** `oauth_link_states` (`state` с префиксом `link:`, `userId`, `provider`, `expiresAt`; TTL `app.oauth2.link-state-ttl-minutes`, дефолт 10 минут). `OAuthLinkService.consumeState` удаляет state при любом callback.
+- **`POST /api/v0/auth/link/oauth/{provider}`** (Bearer, только YANDEX/VK) возвращает `/oauth2/authorization/{provider}?link_state=link:...`. `SecurityConfig` подставляет этот state в authorization request; callback `OAuth2SuccessHandler` видит префикс и **не логинит/не создаёт** аккаунт, а добавляет `UserIdentity` к `userId` из state. Почта провайдера игнорируется.
+- **Правила:** личность с тем же `provider+providerUserId` у другого пользователя → `OAUTH_IDENTITY_ALREADY_LINKED`; другой аккаунт того же провайдера у пользователя → `PROVIDER_ALREADY_LINKED`; disabled/бан → ошибка. Успех редиректит на `/dashboard/account?linked=YANDEX|VK`, ошибка — `?link_error=<code>`.
+- **`GET /api/v0/auth/identities`** (`IdentityResponse[] {provider, linkedAt}`) и **`DELETE /api/v0/auth/identities/{provider}`** — отвязка; если у аккаунта нет пароля и это последняя привязка → `409 LAST_AUTH_METHOD`.
+- **Фронт:** в настройках → «Безопасность» блок «Способы входа»: Яндекс/ВКонтакте, «Привязать»/«Отвязать», возврат после OAuth показывает итог и открывает вкладку. `getIdentities`/`startOAuthLink`/`unlinkIdentity` в `lib/api/auth.ts`; `API_BASE_URL` + путь из бэка.
+- **Gateway:** `/auth/link/oauth/**`, `/auth/identities`, `/auth/identities/**` добавлены в `security-service-private`.
+- **Тесты:** security 387 (1 прежнее экологическое падение `contextLoads` без PostgreSQL): `OAuthLinkServiceTest` (9), `OAuth2SuccessHandlerTest` +4 (валидный/просроченный/конфликт/без логина); фронт 310 (`oauthLink.test.ts` 3), `tsc`/eslint/`npm run build` — чисто; gateway 7.
+
 ## Local Development
 
 ```bash

@@ -278,6 +278,44 @@
               },
               {
                 "method": "POST",
+                "path": "/api/v0/auth/link/oauth/{provider}",
+                "summary": "Начать привязку OAuth-провайдера к текущему аккаунту",
+                "auth": "Bearer",
+                "pathParams": { "provider": "YANDEX | VK" },
+                "response": "ApiResponse<OAuthLinkStartResponse { authorizationUrl }>",
+                "responses": [
+                    { "status": 200, "description": "authorizationUrl вида /oauth2/authorization/vk?link_state=link:…; браузер переводится по нему. Callback привяжет провайдера к текущему аккаунту, не создавая новый" },
+                    { "status": 400, "code": "UNSUPPORTED_OAUTH_PROVIDER", "when": "провайдер не YANDEX/VK" },
+                    { "status": 401, "code": null, "body": "empty", "when": "gateway: нет/невалидный Bearer" },
+                    { "status": 404, "code": "USER_NOT_FOUND", "when": "пользователь из токена не найден" }
+                  ]
+              },
+              {
+                "method": "GET",
+                "path": "/api/v0/auth/identities",
+                "summary": "Привязанные к аккаунту способы входа",
+                "auth": "Bearer",
+                "response": "ApiResponse<IdentityResponse[]> { provider, linkedAt }",
+                "responses": [
+                    { "status": 200, "description": "Список привязанных OAuth-провайдеров (без providerUserId)" },
+                    { "status": 401, "code": null, "body": "empty", "when": "gateway: нет/невалидный Bearer" }
+                  ]
+              },
+              {
+                "method": "DELETE",
+                "path": "/api/v0/auth/identities/{provider}",
+                "summary": "Отвязать OAuth-провайдера от аккаунта",
+                "auth": "Bearer",
+                "pathParams": { "provider": "YANDEX | VK" },
+                "response": "204 No Content",
+                "responses": [
+                    { "status": 204, "description": "Провайдер отвязан" },
+                    { "status": 404, "code": "NOT_FOUND", "when": "привязка провайдера не найдена" },
+                    { "status": 409, "code": "LAST_AUTH_METHOD", "when": "это последний способ входа (нет пароля и других привязок)" }
+                  ]
+              },
+              {
+                "method": "POST",
                 "path": "/api/v0/auth/yandex-mobile",
                 "summary": "Авторизация через Яндекс (мобильный токен)",
                 "auth": "public (маршрут gateway), но на сервисе фактически требуется JWT",
