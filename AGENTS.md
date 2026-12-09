@@ -420,6 +420,16 @@ Microservices on Spring Boot 4 / Java 25:
 - **Бот-в-бота:** `USER_BOT_TO_BOT_DISABLED` означает, что целью публикации выбран **чат с ботом** (в БД был `@UcustAiPublisher_bot`, `account_type=CHAT`), а Telegram запрещает ботам писать другим ботам. `TelegramApiClient` теперь отдаёт отдельный код `TELEGRAM_BOT_TO_BOT_DISABLED`, `TelegramAccountVerifier` отклоняет private-чат с `*_bot` при привязке, фронт показывает понятный текст. Старую привязку нужно удалить и подключить канал/группу.
 - **Тесты:** SIS 148 (добавлены `USER_BOT_TO_BOT_DISABLED` в API-клиенте и private-чат с ботом в верификаторе), GOS 356 с теми же 14 прежними падениями (`AsyncGenerationServiceTest`, `PostRegenerationServiceTest`); новые тесты `PostPublisher` (уже опубликован / потерянный ответ) и `PostPublishScheduler.reconcileStalePublications` зелёные.
 
+### 35. Один канал на проект и глобальная уникальность привязки (2026-12-09)
+
+Раньше ручное подключение не мешало привязать один и тот же канал к нескольким проектам/пользователям, а к одному проекту можно было добавить несколько Telegram-каналов. Discovery такие чаты скрывал, но ручной ввод обходил фильтр.
+
+- **Один проект — одна привязка на площадку.** `SocialAccountService.ensureBindingIsAvailable` проверяет `projectId+platform`: если у проекта уже есть Telegram- (или VK-) привязка, новая отклоняется `409 SOCIAL_ACCOUNT_PROJECT_LIMIT` («сначала отключите текущую»). Обновление существующей привязки разрешено.
+- **Канал/группа глобально уникальны.** Перед сохранением ищутся все привязки площадки; совпадение `externalAccountId` с другим проектом/пользователем → `409 SOCIAL_ACCOUNT_ALREADY_BOUND`. Для Telegram после верификации сравниваются канонические `chatId` и `@username` из `verificationDetails`, поэтому `@channel` и `-100…` — один и тот же канал.
+- Проверка стоит и в ручном `connect`, и в OAuth-привязке (`connectOAuth`). Ошибки выведены на фронте (`TelegramConnectModal`, `lib/api/errors.ts`), контракт `POST /api/v0/social/accounts` дополнен 409-кодами.
+- **Старые дубли не удаляются автоматически:** если у проекта уже несколько привязок/канал занят, их нужно отключить вручную; правило действует на новые подключения.
+- **Тесты:** `SocialAccountServiceTest` +2 (канал занят другим проектом, у проекта уже есть канал); SIS 150 тестов, зелёные. Фронт: `tsc`, eslint, `errors.test.ts` — чисто.
+
 ## Local Development
 
 ```bash
