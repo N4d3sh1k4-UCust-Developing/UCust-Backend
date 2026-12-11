@@ -454,6 +454,33 @@ Microservices on Spring Boot 4 / Java 25:
 - **Gateway:** `/auth/link/oauth/**`, `/auth/identities`, `/auth/identities/**` добавлены в `security-service-private`.
 - **Тесты:** security 387 (1 прежнее экологическое падение `contextLoads` без PostgreSQL): `OAuthLinkServiceTest` (9), `OAuth2SuccessHandlerTest` +4 (валидный/просроченный/конфликт/без логина); фронт 310 (`oauthLink.test.ts` 3), `tsc`/eslint/`npm run build` — чисто; gateway 7.
 
+### 38. VK: публикация текста и фото в сообщество (2026-12-12)
+
+Проверено на живом VK через тестовый мини-апп (`D:\Projects\vk-mini-app-test\test-mini-app`, app_id 54955393, сообщество 244113243). Главный вывод: **VK ID и токен мини-приложения для стены не годятся**, рабочий путь — ключ, созданный вручную в настройках сообщества.
+
+- **Что не работает:**
+  - VK ID (`vkid.personal_info/email/phone`) — только вход, API-методы получают `1051`.
+  - `VKWebAppGetCommunityToken` (scope `manage,photos,messages,docs`) — `wall.post` отвечает `15/1133` («current scopes»): права `wall` у community token нет и запросить его нельзя.
+  - `VKWebAppGetAuthToken` (scope `wall,photos,groups`) — `wall.post` отвечает `15/1134` («non-standalone applications»), даже при прямом вызове `api.vk.com`; `photos.getWallUploadServer` при этом работает.
+  - `VKWebAppCallAPIMethod('wall.post')` и `VKWebAppShowWallPostBox` заблокированы для мини-приложения (тост «Приложению недоступно создание постов», `Unknown error`).
+- **Что работает (проверено):**
+  - **Текст:** community token из настроек сообщества (Управление → Дополнительно → Работа с API → Ключи доступа, все права) → `wall.post` с `owner_id=-<gid>`, `from_group=1`; возвращает `post_id`.
+  - **Фото:** user token из `VKWebAppGetAuthToken` → `photos.getWallUploadServer` **без `group_id`** → upload (поле `photo`) → `photos.saveWallPhoto` **без `group_id`** → `attachment=photo<user_id>_<photo_id>`; затем community token → `wall.post` с `attachments`. Загрузка с `group_id` даёт `405`, community token на `photos.*` — `27`.
+  - Community token бессрочный; user token для фото живёт ~24 ч (`expires` из bridge).
+- **SIS:**
+  - `VkApiClient` (`publisher/`) — прямой `POST https://api.vk.com/method/{method}` формой, конверт `{error}` → `VkApiException` (`VK_AUTH_FAILED`, `VK_TOKEN_SCOPE_INSUFFICIENT`, `VK_APP_NOT_STANDALONE`, `VK_WALL_POST_DENIED`, `VK_GROUP_AUTH_UNAVAILABLE`, retryable для 6/9/10). Multipart-upload на `upload_url`.
+  - `VkPublisher` — текст/фото по схеме выше; plain-текст + хэштеги, лимит 16 000, `permalink=https://vk.com/wall-<gid>_<post_id>`; ошибки фото-токена (`VK_PHOTO_TOKEN_REQUIRED/EXPIRED/INVALID`) не помечают всю привязку `REAUTH_REQUIRED` — текстовые посты продолжают работать.
+  - `VkAccountVerifier` — `groups.getById` с community token; capabilities `PUBLISH_TEXT` (+`PUBLISH_PHOTO`, если есть действующий media-токен).
+  - `SocialAccount`: новые `media_token_enc`, `media_token_expires_at` (AES-GCM); `ConnectSocialAccountRequest.mediaToken/mediaTokenExpiresAt`; если срок не передан — бэк ставит +24 ч. `SocialAccountResponse`: `mediaTokenExpiresAt`, `photoPostingEnabled`.
+  - `PublishContext` получил `mediaToken/mediaTokenExpiresAt` (+6-аргументный совместимый конструктор); `PublicationService` расшифровывает media-токен и передаёт паблишеру.
+  - VK ID нормализуется в `-<digits>` (`club…`, `public…`, ссылки); `resolveForPublish`/идемпотентность/история не менялись.
+- **GOS:** `PostPublisher.contentFor` для не-Telegram площадок отдаёт `textPlain` и `parseMode=null` — иначе в VK уходили HTML-теги. Тест `contentFor_vk_usesPlainTextEvenWithHtmlParseMode`.
+- **Фронт:** `VkConnectModal` — привязка по ключу сообщества, опциональный токен для фото, инструкция; `SocialAccountsCard` показывает «текст» / «текст + фото», кнопка «+ фото» для обновления токена. `connectSocialAccount` передаёт `mediaToken/mediaTokenExpiresAt`; контракт `POST /social/accounts` обновлён.
+- **Конфиг:** `sis.vk.api-url/api-version/connect-timeout-ms/read-timeout-ms/upload-timeout-ms` (`SIS_VK_API_URL`, `SIS_VK_API_VERSION`, `SIS_VK_CONNECT_TIMEOUT_MS`, `SIS_VK_READ_TIMEOUT_MS`, `SIS_VK_UPLOAD_TIMEOUT_MS`), проброшены в `docker-compose.yml` и `.env.example`.
+- **Ограничения:** community token `wall.post` не описан в документации (там wall числится за user token) — VK может закрыть; нужен feature flag/фолбэк. Фото зависят от суточного user token: для отложенных фото-постов нужен рефреш через мини-приложение. Ключ сообщества даёт широкие права — хранить только зашифрованным. В сообщество можно добавить одно мини-приложение и до 5 плагинов.
+- **Тесты:** SIS — `VkPublisherTest` (8), `VkApiClientTest` (7), `VkAccountVerifierTest` (5), `PublicationServiceTest` (+1 media token), `SocialAccountServiceTest` (+2 media token/expiry); `:social-integration-service:test` зелёный (177). GOS — `PostPublisherTest` зелёный. Фронт — Vitest 311, `tsc`, ESLint, `npm run build` — чисто.
+- **Деплой:** `ddl-auto: update` создаст `media_token_enc`/`media_token_expires_at`; старые VK-привязки через OAuth нужно переподключить по ключу сообщества. Тестовые посты в сообществе удалить, ключ, использованный в тестах, перевыпустить.
+
 ## Local Development
 
 ```bash
