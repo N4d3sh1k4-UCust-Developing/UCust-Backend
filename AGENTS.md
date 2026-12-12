@@ -483,6 +483,19 @@ Microservices on Spring Boot 4 / Java 25:
 - **Тесты:** SIS — `VkPublisherTest` (9), `VkApiClientTest` (9), `VkAccountVerifierTest` (6), `PublicationServiceTest` (+1 media token), `SocialAccountServiceTest` (+2 media token/expiry); `:social-integration-service:test` зелёный (181). GOS — `PostPublisherTest` зелёный. Фронт — Vitest 311, `tsc`, ESLint, `npm run build` — чисто.
 - **Деплой:** `ddl-auto: update` создаст `media_token_enc`/`media_token_expires_at`; старые VK-привязки через OAuth нужно переподключить по ключу сообщества. Тестовые посты в сообществе удалить, ключ, использованный в тестах, перевыпустить.
 
+### 39. VK: автоматическая выдача токена для фото (2026-12-12)
+
+Ручное копирование `vk1.a…` из мини-приложения убрано: UCust создаёт одноразовый state, мини-приложение получает токен и само отправляет его в SIS.
+
+- **SIS:** `POST /api/v0/social/accounts/{id}/photo-link` (Bearer) → `PhotoTokenLinkResponse {url, expiresAt}`. URL вида `https://vk.com/app<ID>?ref=photo_<random>`; state хранится в `photo_token_states` (TTL `sis.vk.photo-state-ttl-minutes`, дефолт 10 минут, используется один раз, привязан к `accountId`/`userId`).
+- **Публичный `POST /api/v0/social/photo-token`** (без JWT) `{state, accessToken, expiresAt}` → сохраняет `media_token_enc`/`media_token_expires_at` (AES-GCM) и возвращает `{success, mediaTokenExpiresAt}`. Защита — state; endpoint разрешён в SIS `SecurityConfig`, gateway-роут `social-photo-token-public` (order -1, stripPrefix 2, без authFilter).
+- **CORS:** gateway дополнительно всегда разрешает `https://*.vk-apps.ru` и `https://vk.com` — мини-приложение хостится на `*.vk-apps.ru` и отправляет токен из iframe VK.
+- **Мини-приложение:** если launch-параметр `vk_ref` начинается с `photo_`, показывается отдельный экран «UCust — доступ к фото»; кнопка вызывает `VKWebAppGetAuthToken(scope=photos,wall,groups)` и отправляет `{state, accessToken, expiresAt}` на `VITE_SIS_PHOTO_URL` (дефолт `https://api.ucust.ru/api/v0/social/photo-token`). Токен не показывается и не копируется.
+- **Фронт:** `VkConnectModal` после привязки сообщества запрашивает photo-link, открывает мини-приложение и каждые 3 секунды проверяет `listSocialAccounts` до `photoPostingEnabled` (таймаут 5 минут). Для существующей привязки есть «Разрешить фото»/«Продлить доступ»; поле ручного токена удалено. `NEXT_PUBLIC_VK_PHOTO_APP_URL` — fallback URL мини-приложения (дефолт `https://vk.com/app54955393`), задаётся переменной репозитория фронта.
+- **Конфиг:** `SIS_VK_PHOTO_APP_URL` (дефолт тестовый app 54955393), `SIS_VK_PHOTO_STATE_TTL_MINUTES` (10), проброшены в `docker-compose.yml`, `.env.example`, `docs/env-inventory.md`, GitHub Actions vars.
+- **Ограничения:** мини-приложение должно быть открыто тем же аккаунтом, который администрирует сообщество; `getAuthToken` требует, чтобы `window.location` совпадал с URL приложения; `ref` передаётся VK как `vk_ref`; при блокировке popup фронт показывает кликабельную ссылку. Токен живёт ~24 часа, после истечения — «Продлить доступ».
+- **Тесты:** SIS 186 (+`PhotoTokenServiceTest` 5), gateway 7, фронт 312 (+`createPhotoLink`), мини-приложение `vite build` — зелёные.
+
 ## Local Development
 
 ```bash
