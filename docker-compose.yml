@@ -204,6 +204,15 @@ services:
       - SIS_TELEGRAM_READ_TIMEOUT_MS=${SIS_TELEGRAM_READ_TIMEOUT_MS:-60000}
       # Бот по умолчанию принадлежит основному бэкенду (SIS/GOS), а не AI-контуру.
       - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      # Фоновый поллер getUpdates: единственный потребитель обновлений, поэтому
+      # discovery читает сохранённый реестр чатов. Бот отвечает на /start и
+      # подтверждает добавление в канал/группу в чате.
+      - SIS_TELEGRAM_POLL_ENABLED=${SIS_TELEGRAM_POLL_ENABLED:-true}
+      - SIS_TELEGRAM_POLL_TIMEOUT_SECONDS=${SIS_TELEGRAM_POLL_TIMEOUT_SECONDS:-3}
+      - SIS_TELEGRAM_POLL_INTERVAL_MS=${SIS_TELEGRAM_POLL_INTERVAL_MS:-3000}
+      - SIS_TELEGRAM_CHAT_RETENTION_DAYS=${SIS_TELEGRAM_CHAT_RETENTION_DAYS:-30}
+      # Кнопка «Открыть UCust» в чате с ботом.
+      - SIS_APP_URL=${SIS_APP_URL:-https://ucust.ru}
       # VK OAuth-приложение для привязки сообществ. Если отдельного приложения
       # нет, используются те же VK_CLIENT_ID/SECRET, что у security-service.
       - SIS_VK_CLIENT_ID=${SIS_VK_CLIENT_ID:-${VK_CLIENT_ID:-}}
