@@ -3,6 +3,11 @@
 **/build/
 *.iml
 out/
+.dev/
+conference-articles/
+scripts
+docs
+
 .DS_Store
 
 # Local environment (secrets)
