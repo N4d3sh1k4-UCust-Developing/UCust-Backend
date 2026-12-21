@@ -7,8 +7,9 @@ out/
 
 # Local environment (secrets)
 .env
+.env.example
 *.env
-
+AGENTS.md
 # Separate repositories (deployed/развиваются независимо).
 # ВНИМАНИЕ: папка называется ops/, а репозиторий на GitHub — ops.git.
 # Раньше здесь было ucust-ops/, из-за чего папка не игнорировалась.

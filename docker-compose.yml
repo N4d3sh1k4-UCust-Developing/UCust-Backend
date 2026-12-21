@@ -13,13 +13,14 @@ x-logging: &default-logging
 # видит. Рабочий вариант — JAVA_TOOL_OPTIONS: JVM читает её сама, без изменения
 # образа. Без неё heap считается эргономикой (25 % от memory-лимита контейнера).
 #
-# Правило: memory-лимит = Xmx + ~200 МБ на metaspace/code cache/стеки/direct.
-# Значения подобраны по фактическим пикам cgroup на rinhbaby (2026-11-02):
-#   light  Xmx128 — api-gateway, audit-log, notification
-#   medium Xmx160 — user, business, content, billing
-#   heavy  Xmx192 — security, generative-orchestration
-# Сумма лимитов 10 сервисов ≈ 3.6 ГБ (фактическое потребление ≈ 2.7 ГБ).
-# 10-й слот занят social-integration-service (light, Xmx128).
+# Значения пересмотрены по фактическому cgroup на rinhbaby (2026-12-20, простой, uptime 6 дней):
+#   memory = limits.memory (memory.max, жёсткий максимум),
+#   reservations.memory = memory.low (минимум, защита от вытеснения в swap под давлением хоста).
+# Правило: лимит = Xmx + фактический non-heap (metaspace + code cache + стеки + direct) + запас.
+# Факт в простое (anon/swap): security 439/11 МБ, GOS 335/36, content 302/18, user 297/15,
+#   business 289/17, billing 282/17, SIS 275/141 (упор в memory.max 835 раз), audit 248/24,
+#   gateway 205/15, notification 147/36, xray 8/1.
+# Итог: max 4544 MiB (4.44 GiB), min 3152 MiB (3.08 GiB), факт (anon+swap) ≈ 3.08 GiB.
 # ----------------------------------------------------------------------------
 
 # --- Публичные URL (имя = назначение) ----------------------------------------
@@ -62,7 +63,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 288M
+          memory: 384M
+        reservations:
+          memory: 224M
 
   security-service:
     image: ghcr.io/n4d3sh1k4-ucust-developing/security-service:latest
@@ -90,6 +93,8 @@ services:
     deploy:
       resources:
         limits:
+          memory: 576M
+        reservations:
           memory: 448M
 
   user-service:
@@ -114,7 +119,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 384M
+          memory: 448M
+        reservations:
+          memory: 320M
 
   business-service:
     image: ghcr.io/n4d3sh1k4-ucust-developing/business-service:latest
@@ -136,7 +143,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 384M
+          memory: 448M
+        reservations:
+          memory: 320M
 
   content-service:
     image: ghcr.io/n4d3sh1k4-ucust-developing/content-service:latest
@@ -157,7 +166,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 384M
+          memory: 448M
+        reservations:
+          memory: 320M
 
   audit-log-service:
     image: ghcr.io/n4d3sh1k4-ucust-developing/audit-log-service:latest
@@ -176,6 +187,8 @@ services:
     deploy:
       resources:
         limits:
+          memory: 384M
+        reservations:
           memory: 288M
 
   social-integration-service:
@@ -237,7 +250,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 288M
+          memory: 512M
+        reservations:
+          memory: 320M
 
   notification-service:
     image: ghcr.io/n4d3sh1k4-ucust-developing/notification-service:latest
@@ -266,7 +281,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 288M
+          memory: 320M
+        reservations:
+          memory: 192M
 
   billing-service:
     image: ghcr.io/n4d3sh1k4-ucust-developing/billing-service:latest
@@ -290,7 +307,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 384M
+          memory: 448M
+        reservations:
+          memory: 320M
 
   generative-orchestration-service:
     image: ghcr.io/n4d3sh1k4-ucust-developing/generative-orchestration-service:latest
@@ -327,7 +346,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 448M
+          memory: 512M
+        reservations:
+          memory: 384M
 
   # Локальный VLESS-клиент (MagnumVPN): подписка MagnumVPN → TUN -> HTTP-прокси
   # внутри ucust-net. Нужен только для верификации соцсетей с rinhbaby (RU-сеть,
@@ -346,3 +367,5 @@ services:
       resources:
         limits:
           memory: 64M
+        reservations:
+          memory: 16M
