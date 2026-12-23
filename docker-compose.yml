@@ -42,8 +42,14 @@ networks:
 
 services:
   api-gateway:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/api-gateway:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/api-gateway:${API_GATEWAY_TAG:-latest}
     container_name: api-gateway-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8100/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     ports:
       - "8100:8100"
     environment:
@@ -68,8 +74,14 @@ services:
           memory: 224M
 
   security-service:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/security-service:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/security-service:${SECURITY_SERVICE_TAG:-latest}
     container_name: security-service-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8101/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     environment:
       - SPRING_PROFILES_ACTIVE=prod
       - RABBITMQ_USER=${RABBITMQ_USER:-service-user}
@@ -98,8 +110,14 @@ services:
           memory: 448M
 
   user-service:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/user-service:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/user-service:${USER_SERVICE_TAG:-latest}
     container_name: user-service-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8102/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     environment:
       - SPRING_PROFILES_ACTIVE=prod
       - RABBITMQ_USER=${RABBITMQ_USER:-service-user}
@@ -124,8 +142,14 @@ services:
           memory: 320M
 
   business-service:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/business-service:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/business-service:${BUSINESS_SERVICE_TAG:-latest}
     container_name: business-service-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8104/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     environment:
       - SPRING_PROFILES_ACTIVE=prod
       - RABBITMQ_USER=${RABBITMQ_USER:-service-user}
@@ -148,8 +172,14 @@ services:
           memory: 320M
 
   content-service:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/content-service:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/content-service:${CONTENT_SERVICE_TAG:-latest}
     container_name: content-service-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8108/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     environment:
       - SPRING_PROFILES_ACTIVE=prod
       - JAVA_TOOL_OPTIONS=-Xms64m -Xmx160m -Xss512k -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=64m --enable-native-access=ALL-UNNAMED -XX:+ExitOnOutOfMemoryError
@@ -171,8 +201,14 @@ services:
           memory: 320M
 
   audit-log-service:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/audit-log-service:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/audit-log-service:${AUDIT_LOG_SERVICE_TAG:-latest}
     container_name: audit-log-service-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8109/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     environment:
       - SPRING_PROFILES_ACTIVE=prod
       - RABBITMQ_USER=${RABBITMQ_USER:-service-user}
@@ -192,8 +228,14 @@ services:
           memory: 288M
 
   social-integration-service:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/social-integration-service:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/social-integration-service:${SOCIAL_INTEGRATION_SERVICE_TAG:-latest}
     container_name: social-integration-service-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8110/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     environment:
       - SPRING_PROFILES_ACTIVE=prod
       - RABBITMQ_USER=${RABBITMQ_USER:-service-user}
@@ -255,8 +297,14 @@ services:
           memory: 320M
 
   notification-service:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/notification-service:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/notification-service:${NOTIFICATION_SERVICE_TAG:-latest}
     container_name: notification-service-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8103/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     environment:
       - SPRING_PROFILES_ACTIVE=prod
       - RABBITMQ_USER=${RABBITMQ_USER:-service-user}
@@ -286,8 +334,14 @@ services:
           memory: 192M
 
   billing-service:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/billing-service:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/billing-service:${BILLING_SERVICE_TAG:-latest}
     container_name: billing-service-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8106/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     ports:
       - "8106:8106"
     environment:
@@ -312,8 +366,14 @@ services:
           memory: 320M
 
   generative-orchestration-service:
-    image: ghcr.io/n4d3sh1k4-ucust-developing/generative-orchestration-service:latest
+    image: ghcr.io/n4d3sh1k4-ucust-developing/generative-orchestration-service:${GENERATIVE_ORCHESTRATION_SERVICE_TAG:-latest}
     container_name: generative-orchestration-service-ucust
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8107/actuator/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     ports:
       - "8107:8107"
     environment:

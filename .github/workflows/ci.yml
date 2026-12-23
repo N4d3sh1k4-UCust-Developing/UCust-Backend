@@ -1,0 +1,235 @@
+name: CI
+
+# Проверка кода: PR и push в master/webhook_dispatch.
+# Никаких секретов приложения и доступа к серверу здесь нет — только тесты, сборка образа и скан.
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Определяет, какие сервисы изменились в этом PR/пуше. Если тронут common,
+  # Gradle-файлы или сами workflow — проверяем все сервисы.
+  changes:
+    name: Detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.filter.outputs.services }}
+      has_services: ${{ steps.filter.outputs.has_services }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Compute changed services
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            workflow_dispatch)
+              BASE_SHA=""
+              HEAD_SHA="$PUSH_SHA"
+              ;;
+            pull_request)
+              # Сравниваем head PR с базовой веткой; оба коммита есть в fetch-depth: 0.
+              BASE_SHA="$PR_BASE_SHA"
+              HEAD_SHA="$PR_HEAD_SHA"
+              ;;
+            push)
+              BASE_SHA="$PUSH_BEFORE"
+              HEAD_SHA="$PUSH_SHA"
+              ;;
+          esac
+
+          services=$(bash .github/scripts/changed-services.sh "$BASE_SHA" "$HEAD_SHA")
+          echo "$services" > changed-services.json
+          if [ "$services" = "[]" ]; then
+            echo "No backend service changes detected"
+            echo "services=[]" >> "$GITHUB_OUTPUT"
+            echo "has_services=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Changed services: ${services}"
+            echo "services=${services}" >> "$GITHUB_OUTPUT"
+            echo "has_services=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload changed services list
+        uses: actions/upload-artifact@v4
+        with:
+          name: changed-services
+          path: changed-services.json
+          retention-days: 1
+
+  backend:
+    name: ${{ matrix.service }}
+    needs: changes
+    if: needs.changes.outputs.has_services == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      checks: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.changes.outputs.services) }}
+
+    # application.yml в dev-профиле смотрит на localhost:5440 (Postgres) и
+    # localhost:5680 (RabbitMQ). Поднимаем их рядом с раннером, чтобы проходили
+    # и contextLoads-тесты.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ETA_DBUser
+          POSTGRES_PASSWORD: devpassword123
+          POSTGRES_DB: postgres
+        ports:
+          - 5440:5432
+        options: >-
+          --health-cmd "pg_isready -U ETA_DBUser -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      rabbitmq:
+        image: rabbitmq:3.13-management-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: service-user
+          RABBITMQ_DEFAULT_PASS: servicepassword
+          RABBITMQ_DEFAULT_VHOST: universal-host
+        ports:
+          - 5680:5672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 15
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          token: ${{ secrets.SUBMODULES_PAT || github.token }}
+
+      - name: Create test databases
+        shell: bash
+        run: |
+          set -euo pipefail
+          for db in \
+            security_service_db user_service_db business_service_db billing_service_db \
+            generative_orchestration_service_db content_service_db audit_log_service_db \
+            social_integration_service_db notification_service_db; do
+            exists=$(docker run --rm --network host -e PGPASSWORD=devpassword123 postgres:16 \
+              psql -h 127.0.0.1 -p 5440 -U ETA_DBUser -d postgres -tAc \
+              "SELECT 1 FROM pg_database WHERE datname='${db}'")
+            if [ "$exists" != "1" ]; then
+              docker run --rm --network host -e PGPASSWORD=devpassword123 postgres:16 \
+                psql -h 127.0.0.1 -p 5440 -U ETA_DBUser -d postgres -c "CREATE DATABASE ${db}"
+            fi
+          done
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle (cache)
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run tests
+        working-directory: ${{ matrix.service }}
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew test --no-daemon --console=plain --stacktrace
+
+      - name: Publish JUnit report to Checks
+        if: always()
+        uses: dorny/test-reporter@v1
+        continue-on-error: true
+        with:
+          name: ${{ matrix.service }} tests
+          path: ${{ matrix.service }}/build/test-results/test/*.xml
+          reporter: java-junit
+          fail-on-error: false
+          fail-on-empty: false
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.service }}
+          path: |
+            ${{ matrix.service }}/build/test-results/test/
+            ${{ matrix.service }}/build/reports/tests/test/
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image (no push)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./${{ matrix.service }}/Dockerfile
+          push: false
+          load: true
+          tags: local/${{ matrix.service }}:ci
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+      - name: Trivy image scan
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: local/${{ matrix.service }}:ci
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+  # Единая агрегирующая проверка: её одну нужно добавить в Branch protection
+  # (required status check). Матричных имён джобов динамические — их нельзя
+  # стабильно перечислить в настройках репозитория.
+  ci-ok:
+    name: CI Result
+    if: always()
+    needs: [changes, backend]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check results
+        shell: bash
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BACKEND_RESULT: ${{ needs.backend.result }}
+        run: |
+          echo "changes=$CHANGES_RESULT backend=$BACKEND_RESULT"
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::changes job failed"
+            exit 1
+          fi
+          # backend может быть skipped, если изменились только docs/скрипты.
+          if [ "$BACKEND_RESULT" != "success" ] && [ "$BACKEND_RESULT" != "skipped" ]; then
+            echo "::error::backend tests/build failed"
+            exit 1
+          fi

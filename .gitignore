@@ -37,7 +37,13 @@ __FILES__/
 hs_err_pid*.log
 replay_pid*.log
 
+# Локальный запуск скриптом scripts/dev.{ps1,sh}: PID и логи сервисов
+.dev/
+
 # Тестовые загрузки
 avatar.png
 # Локальная инвентаризация переменных со значениями: содержит секреты, в git не хранится
-/docs/env-inventory.md
+docs/
+scripts/
+conference-articles/
+
