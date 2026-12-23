@@ -380,7 +380,9 @@ services:
       - SPRING_PROFILES_ACTIVE=prod
       - RABBITMQ_USER=${RABBITMQ_USER:-service-user}
       - RABBITMQ_PASS=${RABBITMQ_PASS:-servicepassword}
-      - JAVA_TOOL_OPTIONS=-Xms96m -Xmx192m -Xss512k -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=96m --enable-native-access=ALL-UNNAMED -XX:+ExitOnOutOfMemoryError
+      # GOS принимает онбординг с документами в base64 (до ~24 МБ): Xmx256m
+      # с запасом под heap при разборе/сериализации такого запроса.
+      - JAVA_TOOL_OPTIONS=-Xms128m -Xmx256m -Xss512k -XX:MaxMetaspaceSize=224m -XX:ReservedCodeCacheSize=96m --enable-native-access=ALL-UNNAMED -XX:+ExitOnOutOfMemoryError
       - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-${DB_PASSWORD}}
       - POSTGRES_USER=${POSTGRES_USER:-ETA_DBUser}
       - JWT_SECRET_ACCESS=${JWT_SECRET_ACCESS}
@@ -406,7 +408,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512M
+          memory: 640M
         reservations:
           memory: 384M
 
