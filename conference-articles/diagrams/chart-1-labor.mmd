@@ -1,0 +1,28 @@
+%%{init: {
+  "theme": "base",
+  "themeVariables": {
+    "background": "#ffffff",
+    "primaryColor": "#ffffff",
+    "primaryTextColor": "#1f2937",
+    "fontFamily": "Times New Roman, Georgia, serif",
+    "xyChart": {
+      "backgroundColor": "#ffffff",
+      "titleColor": "#111827",
+      "xAxisLabelColor": "#374151",
+      "xAxisTitleColor": "#374151",
+      "xAxisTickColor": "#6b7280",
+      "xAxisLineColor": "#9ca3af",
+      "yAxisLabelColor": "#374151",
+      "yAxisTitleColor": "#374151",
+      "yAxisTickColor": "#6b7280",
+      "yAxisLineColor": "#9ca3af",
+      "plotColorPalette": "#2563eb, #ef4444"
+    }
+  }
+}}%%
+xychart-beta
+    title "Трудозатраты на ведение SMM, ч/мес (столбцы — традиционно, линия — с ИИ)"
+    x-axis ["Анализ", "План", "Создание", "Публикация", "Аналитика"]
+    y-axis "Часы в месяц" 0 --> 30
+    bar [8, 16, 24, 6, 6]
+    line [0.5, 1.5, 4, 0.5, 0.5]
