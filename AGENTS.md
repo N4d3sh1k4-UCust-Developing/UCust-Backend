@@ -496,21 +496,143 @@ Microservices on Spring Boot 4 / Java 25:
 - **Ограничения:** мини-приложение должно быть открыто тем же аккаунтом, который администрирует сообщество; `getAuthToken` требует, чтобы `window.location` совпадал с URL приложения; `ref` передаётся VK как `vk_ref`; при блокировке popup фронт показывает кликабельную ссылку. Токен живёт ~24 часа, после истечения — «Продлить доступ».
 - **Тесты:** SIS 186 (+`PhotoTokenServiceTest` 5), gateway 7, фронт 312 (+`createPhotoLink`), мини-приложение `vite build` — зелёные.
 
+### 40. Письмо о сбое отложенной публикации (2026-12-13)
+
+Раньше о неудачной публикации пользователь узнавал только в контент-плане (красный бейдж «С ошибкой»). Если он не заходил на сайт, пост просто исчезал из плана — без письма. Теперь после исчерпания ретраев приходит email.
+
+- **Когда отправляется:** только когда `PostPublishScheduler` переводит пост в `FAILED` (после `posts.publish.max-attempts`, дефолт 5). Промежуточные неудачи (пост остался `SCHEDULED` и будет ретраиться) писем не шлют — иначе пользователь получал бы до 5 писем за один пост. Ручная публикация письмо не шлёт (пользователь видит ошибку сразу).
+- **Событие `PostPublicationFailedEvent`** (`common/.../event`, routing key `post.publish.failed`): `email`, `username`, `postId`, `projectId`, `postTitle` (первая строка текста, ≤160), `scheduledAt`, `platforms`, `publishedPlatforms` (при частичном успехе), `errorCode`, `errorMessage`, `attempts`. notification-service держит копию record'а и сводит её через `idClassMapping` в `RabbitMailConfig`; binding `postPublishFailedBinding` на `mail-notification-queue`.
+- **`PostFailureNotifier`** (GOS): берёт email/имя из user-service `GET /internal/users/{userId}/email` (`X-Internal-Secret`, `UserServiceClient.findContact`), публикует событие в `user-exchange`. Best-effort: недоступность user-service/RabbitMQ не ломает планировщик, а отсутствие email — только WARN в лог. Вызывается из `PostPublishScheduler` до конца транзакции тика; `PublishAttempts.recordFailure` уже проставил `publishAttempts`/`publishError`.
+- **Письмо `post-publish-failed-email.html`**: тема «Не удалось опубликовать отложенный пост», блоки «Пост», «Была запланирована на» (МСК), «Площадки», «Уже опубликовано» (частичный успех), «Причина» (код + текст), «Попыток», кнопка «Открыть контент-план». `EmailService.sendPostPublicationFailedEmail`; коды площадок (`telegram,vk`) показываются человекочитаемо (`Telegram, VK`).
+- **Новый internal-эндпоинт user-service:** `GET /internal/users/{userId}/email` → `{email, firstName}` (`InternalUserFeatureController`, закрыт `InternalSecretFilter`). Публично не отдаётся; пароль/токены не возвращаются.
+- **Тесты:** GOS — `PostPublishSchedulerTest` (письмо только на `FAILED`, не на ретрае) и `PostFailureNotifierTest` (3: полное событие, частичный успех, нет email); notification — `EmailServiceTest` (+контекст письма), `PostPublishFailedEmailTemplateTest` (2: полный рендер и без необязательных полей). `:notification-service:test` (11) и `:generative-orchestration-service:test` (363) — зелёные.
+
+### 41. Telegram: подключение канала через чат с ботом (2026-12-13)
+
+Бот по-прежнему **не может сам вступить** в канал/группу — Bot API этого не позволяет. Зато он может провести пользователя по шагам и запомнить чат, куда его добавили, без ожидания «свежего» обновления в 24 часа.
+
+- **Единственный потребитель `getUpdates`.** Два одновременных long-poll Telegram запрещает (второй получает 409), поэтому добавлен фоновый `TelegramUpdatePoller` (`@Scheduled`, интервал `sis.telegram.poll-interval-ms`, дефолт 3 с; таймаут long-poll 3 с). Он забирает обновления и пишет их в реестр; `TelegramDiscoveryService` больше не вызывает `getUpdates` при включённом поллере — читает реестр и проверяет права через `getChat`.
+- **Реестр чатов:** `telegram_chat_signals` (`chat_id` PK, `chat_type`, `title`, `username`, `member_status`, `added_by_telegram_user_id`, `has_photo`, `updated_at`). Заполняется из `my_chat_member`, `message`, `channel_post`; личные чаты не сохраняются. При `left`/`kicked` запись удаляется. Чистка — раз в час, записи старше `sis.telegram.chat-retention-days` (30) удаляются.
+- **Оффсет:** `telegram_bot_state` (одна строка `id=default`, `update_offset`) — чтобы после рестарта не здороваться с пользователем повторно.
+- **Сценарий в чате:** пользователь открывает `GET /api/v0/social/telegram/bot` → `chatUrl` (`https://t.me/<bot>?start=connect`) → жмёт «Открыть чат с ботом» в `TelegramConnectModal`. На `/start` бот отвечает инструкцией и inline-кнопками «Добавить в канал» (`?startchannel=true`), «Добавить в группу» (`?startgroup=true`) и «Открыть UCust» (`SIS_APP_URL` + `/dashboard/business`). После добавления бот присылает в личку подтверждение «я администратор в чате X — вернитесь в UCust → Соцсети → Проверить каналы» (доставка best-effort: бот не может начать личный диалог, если пользователь не писал ему).
+- **Discovery** по-прежнему скрывает личные чаты и чаты, привязанные к другому проекту, и отдаёт подписанные аватарки. Прямой вызов `getUpdates` остался только как fallback при `SIS_TELEGRAM_POLL_ENABLED=false` (локальные тесты/отладка); в этом режиме бот в чате не отвечает.
+- **Конфиг:** `SIS_TELEGRAM_POLL_ENABLED` (true), `SIS_TELEGRAM_POLL_TIMEOUT_SECONDS` (3), `SIS_TELEGRAM_POLL_INTERVAL_MS` (3000), `SIS_TELEGRAM_CHAT_RETENTION_DAYS` (30), `SIS_APP_URL` (dev `http://localhost:3000`, prod `https://ucust.ru`). Проброшены в `docker-compose.yml`, `.env.example`, `docs/env-inventory.md`.
+- **Фронт:** `TelegramConnectModal` — кнопка «Открыть чат с ботом» (`chatUrl`) и на шаге выбора, тихое автообновление списка (раз в 4 с, до 90 с), пока бот запоминает чат. `SocialAccountsCard` больше не пишет «1 привязка»: показывается состояние («Канал подключён» / «Группа подключена» / «Сообщество подключено»), кнопка «Подключить» скрыта при наличии привязки (вторая всё равно получит `SOCIAL_ACCOUNT_PROJECT_LIMIT`), для старых дублей — подсказка «Подключено несколько — оставьте одну».
+- **Ограничения:** при активном webhook у бота `getUpdates` отвечает 409 — поллер пишет одно предупреждение и ждёт, discovery показывает только ранее сохранённые чаты. Права (админ канала + «Публиковать сообщения») deep-link не выдаёт — это делает Telegram. Приватные каналы, куда бота добавили без сообщений, появляются в реестре сразу из `my_chat_member` (раньше — только если обновление не истекло).
+- **Тесты:** SIS — `TelegramUpdateServiceTest` (10: сохранение канала, личный чат не пишется, `/start` с кнопками, обычное сообщение игнорируется, удаление бота, подтверждение в личку, нет токена, 409, retention, чужой бот не пишется в общий реестр), `TelegramDiscoveryServiceTest` (+2: режим поллера читает реестр и не зовёт `getUpdates`; свой токен не видит общий реестр), `TelegramUpdatePollerTest` (3: выключен, 409, очистка раз в час). `:social-integration-service:test` — зелёный (201 тест).
+
+### 42. API-спецификации: полный синк со всеми сервисами (2026-12-20)
+
+`api-endpoints.json` (полная, локальная, в `.gitignore`) и `api-endpoints-public.json` (публичная, трекается) приведены к фактическим контроллерам всех сервисов — с той же структурой `{ services[].controllers{}.endpoints[] }`, что уже была.
+
+- **Полная (`api-endpoints.json`) — 8 сервисов, 225 эндпоинтов:** security 46, user 23, business 16, billing 24, generative-orchestration 51, content 32, social-integration 29, **audit-log 4 (сервис добавлен впервые)**. `notification-service` HTTP-контроллеров не имеет и не включается.
+- **Публичная (`api-endpoints-public.json`) — 7 сервисов, 114 эндпоинтов**, без `/admin/**` и `/internal/**` (как и раньше; исторические internal-эндпоинты billing не удалялись).
+- **Публичная дополнена новыми эндпоинтами:** security — `GET /status/ban`, `AppealController` (`POST /appeals`, `GET /appeals/my`); user — `GET /user/me/warnings`, `ComplaintController` (`POST/GET /user/complaints`); business — `GeoController` (`GET /geo/search|reverse`); billing — `GET /tariffs/showcase`, `GET /tariffs/available`; GOS — `POST /orchestration/posts/{id}/regenerate` и `/regenerate/image`; content — `GET /content/legal`, `/legal/{slug}`, `/legal/meta`, `/contacts`; SIS — `POST /social/accounts/{id}/photo-link`, `POST /social/photo-token`.
+- **Полная дополнена админскими и внутренними эндпоинтами:** security — `AdminAppealController`, `AdminRoleController`, `AdminUserController` (карточка, роли, block/unblock, сессии, password-reset-link, set-password), `AppealController`, `StatusController /status/ban`, `OAuthLinkController`, `GET /auth/password/status`, `POST /auth/set-password`; user — `AdminComplaintController` (4), `AdminWarningController` (3), `AdminUserController` (PATCH профиля/avatar/visibility/report/reports), `ComplaintController`, `ProfileController /me/warnings`, `InternalUserFeatureController` (`GET /internal/users/{userId}/manual-post-creation` и `/email`); business — `AdminProjectController` (список/создание/visibility/report/reports), `GeoController`; billing — `AdminBillingController` (3), `AdminRefundController` (2), `AdminSubscriptionController` (список/отмена/продление), `GET /internal/quota/subscription/{userId}`, `GET /tariffs/public|showcase|available`; content — `ContentController` (legal/contacts) и `ContentAdminController` (чтение всех списков, CRUD legal/upsert, logo-dark, email-logo); GOS — `AdminPostController` (список, visibility, publish/reject), `AdminTaskController` (список, retry, delete), `ContentPlanController` (6), `GET /orchestration/media/presets`, `POST /orchestration/media/resize`, `POST /orchestration/posts`, `PATCH/DELETE /posts/{id}/schedule`, regenerate (2), `POST /analysis/stream`; SIS — `PhotoTokenController`, photo-link, `TelegramAvatarController`; audit-log — `GET /admin/audit/{admins|moderators|support|users}`.
+- **Актуализированы существующие записи под последние изменения:** `JwtResponse` (`banned`, `ban`, `passwordSetupSuggested`, ограниченный токен `scope=BAN_APPEAL` в login/refresh/yandex-mobile/link-social/oauth-bootstrap; `ACCOUNT_DISABLED`); `ProfileResponse.manualPostCreationEnabled` и согласия; `TariffResponse` (`availableForUsers`, `showOnHomepage`, `displayOrder`, `highlighted`, `-1` = безлимит; `GET /tariffs|{id}` — только GEN_ADMIN, `POST/PUT/DELETE /tariffs` — GEN_ADMIN); `PostResponse`/`UpdatePostRequest` (варианты текста, `contentType`, `prompt`, `publishAttempts`/`publishError`, частичный успех публикации); `BrandAssetsResponse` (logoVariants, logoDarkUrl/Variants, emailLogoUrl, emailLogoUpdatedAt); `SocialAccountResponse` (`mediaTokenExpiresAt`, `photoPostingEnabled`), `ConnectSocialAccountRequest` (`mediaToken`, `mediaTokenExpiresAt`, 409 `SOCIAL_ACCOUNT_PROJECT_LIMIT`/`SOCIAL_ACCOUNT_ALREADY_BOUND`); `TelegramBotInfoResponse.chatUrl` и новые требования групп; discovery через фоновый поллер/реестр вместо прямого `getUpdates`; `gatewayRoutes` (`social-telegram-avatar-public`, `social-photo-token-public`), `auth.publicRoutes` (`/tariffs/showcase`, `/social/photo-token`, `/social/telegram/avatar/**`, `/content/legal/**`, `/content/contacts`; убраны `/tariffs` и `/tariffs/{id}`), `swaggerDocs` (content, social-integration, audit-log).
+- **Проверка:** скриптовая сверка с `@*Mapping` контроллеров — 0 недостающих эндпоинтов в полной спецификации; все записи имеют method/path/summary/auth/response/responses с 2xx; дублей `method+path` нет.
+- **Postman-коллекции в `UCust-API-Specifications/`:** добавлено 138 запросов в той же YAML-структуре (`$kind: http-request`, папки с `.resources/definition.yaml`, bearer/public auth, JSON/formdata body): новые коллекции `social-integration-service` (24 запроса: accounts, publications, oauth, telegram, photo-token, admin/accounts, admin/telegram-bot) и `audit-log-service` (4 запроса в `audit`); в существующие коллекции — все недостающие запросы (security 22, user 16, business 7, billing 11, GOS 37, content 17) в новых/существующих папках; `/internal/**` и `/users/check-me` в Postman не выносятся (нет gateway-маршрута). Исправлен `publish-post-1.request.yaml` (URL был `/orchestration/posts/{Id}` без `/publish`). `README.md` в том же репозитории пересобран по той же структуре (`## <service>`, `### <Controller>`, таблицы «Метод/Путь/Auth/Описание») из полной спецификации — теперь включает все 8 сервисов; секция `ai-mock-service` сохранена. Все 238 YAML-файлов проходят парсинг, в таблицах 0 битых строк.
+- **Не трогалось:** `Frontend/docs/api/api-endpoints-public.json` (контракт фронта, привязан тестом `endpoints.test.ts` к реестру путей; публичные пути в нём и так актуальны).
+
+### 43. Удаление проекта: очистка SIS и владение Telegram-чатами (2026-12-23)
+
+- **SIS слушает `project.deleted`:** в `RabbitConfig` добавлены `social-integration-project-deletion-queue` (+ DLQ `…dlq` через `user-exchange.dlx`) и binding на `user-exchange` с routing key `project.deleted`; очередь отдельная от GOS (`project-deletion-queue`), т.к. событие должно получить каждое сервис-потребитель. `ProjectDeletedEventHandler` вызывает `SocialProjectDeletionService.deleteProjectData(projectId)` (идемпотентно в транзакции): удаляет `social_accounts`, `publication_attempts` проекта, `oauth_states` проекта и `photo_token_states` его аккаунтов. Раньше привязки VK/TG удалённого проекта оставались и глобальная уникальность блокировала повторную привязку (`SOCIAL_ACCOUNT_ALREADY_BOUND`).
+- **Ленивая очистка старых «сиротских» привязок:** `SocialAccountService.ensureBindingIsAvailable` при конфликте по глобальному идентификатору спрашивает `BusinessServiceClient.projectActive(ownerId, projectId)` (`GET /projects/{id}` с `X-User-Id`/`X-User-Roles: ROLE_USER`). `FALSE` (404/403) → удаляет данные удалённого проекта через `SocialProjectDeletionService` и пропускает его привязки; `null` (сервис недоступен) → конфликт сохраняется (fail-safe).
+- **Telegram: закрыта утечка чужих чатов (было: пользователь мог видеть/привязать чужие группы/каналы).** Бот общий, `getUpdates` отдаёт все чаты, где он состоит; discovery скрывал только личные и уже привязанные к другому проекту, а `connect` проверял лишь права бота. Теперь:
+  - `GET /social/telegram/bot?projectId=…` (auth) создаёт персональную ссылку `https://t.me/<bot>?start=connect_<token>` (`TelegramConnectState`, TTL `SIS_TELEGRAM_CONNECT_LINK_TTL_MINUTES=60`, проверка владельца проекта в business-service). Одноразовый код обрабатывается в `TelegramUpdateService` (`/start connect_<token>`) и сохраняет связь `TelegramUserLink(telegram_user_id → user_id + project_id)`.
+  - `TelegramChatSignal` получил `owner_user_id`/`owner_project_id`; при `my_chat_member` от привязанного Telegram-аккаунта чат закрепляется за его пользователем/проектом. Для чатов без владельца ownership подтверждается через `getChatMember` (статус `creator`/`administrator`) и закрепляется (`TelegramLinkService.isChatOwned`); для уже привязанных к проекту чатов сохранена видимость.
+  - `TelegramDiscoveryService.discover(token, projectId, userId)` для бота по умолчанию показывает только чаты текущего пользователя/проекта (владелец совпадает) или уже привязанные к этому проекту; чаты без владельца/чужого владельца скрываются, пока не подтверждены права. Свой бот (токен в запросе) работает как раньше.
+  - `POST /social/accounts/telegram/discover` проверяет владельца `projectId` (`SocialAccountService.requireProjectAccess`) и передаёт `userId`; `SocialAccountService.connect` для нового Telegram-чата на боте по умолчанию требует `isChatOwned` (иначе `403 TELEGRAM_CHAT_NOT_OWNED`); повторная привязка существующей своей привязки разрешена. Ручной ввод @хэндла/chat_id больше не обходит проверку.
+  - Фронт (`TelegramConnectModal`, `lib/api/social.ts`): `getTelegramBotInfo(projectId)` запрашивает персональную ссылку; кнопки добавления ведут через чат с ботом (`chatUrl`), добавлен текст ошибки `TELEGRAM_CHAT_NOT_OWNED`. Каналы, добавленные до этой версии, можно «усыновить», открыв чат с ботом по кнопке (ссылка с кодом) и нажав «Проверить чаты» — discovery подтвердит админство через `getChatMember`; либо удалить и заново добавить бота.
+  - Тесты SIS: `TelegramLinkServiceTest` (10), `SocialProjectDeletionServiceTest` (3), новые кейсы в `TelegramUpdateServiceTest` (+3), `TelegramDiscoveryServiceTest` (+4), `SocialAccountServiceTest` (+3), `BusinessServiceClientTest` (+3); `:social-integration-service:test` — 227+ зелёные. Фронт: `npx tsc --noEmit`, `vitest social.test.ts` (17) — зелёные. Требуется пересборка/деплой SIS и фронта; существующие строки `telegram_chat_signals` получат колонки владельца через `ddl-auto: update`, новые таблицы создадутся автоматически.
+
+### 44. VK: короткие ссылки сообществ с буквами (`vk.ru/last_shift`) (2026-12-24)
+
+- **Проблема:** `SocialAccountService.normalizeExternalAccountId` для VK искал только цифры `(\d{3,})`, поэтому ссылка вида `https://vk.ru/last_shift` не превращалась в id, а `VkAccountVerifier` требовал числовой id и отвечал `VK_COMMUNITY_ID_REQUIRED` («Укажите числовой id…»). VK использует домен `vk.ru` и короткие адреса сообществ с буквами/цифрами/`_`.
+- **`support/VkCommunityReference`:** единый разбор VK-ссылок/id — `vk.com/vk.ru/vk.me/vkontakte.ru`, `www.`/`m.`, query/fragment, `club…`/`public…`/`event…`/`group…`, числовой id (`-244113243`/`244113243`) → `-<digits>`, короткое имя (`last_shift`, `My_Club`) → нижний регистр; сторонние домены и пустые пути отклоняются. `SocialAccountService` использует его для нормализации, сохраняя короткое имя до верификации.
+- **`VkAccountVerifier`:** для нечисловой ссылки вызывает `utils.resolveScreenName` (`screen_name`), принимает только типы `group/public/page/event` и получает `object_id`; затем `groups.getById` с числовым id. После успешной проверки `account.externalAccountId` приводится к каноническому `-<numericId>` (на нём работает `wall.post` и глобальная проверка уникальности). Если у проекта уже была привязка с этим числовым id (например, из OAuth), `SocialAccountService.connect` обновляет её, а не создаёт дубль.
+- **Фронт:** `VkConnectModal` — placeholder с `https://vk.ru/...`, подсказка ошибки `VK_COMMUNITY_ID_REQUIRED` допускает id или ссылку.
+- **Тесты:** `VkCommunityReferenceTest` (4), `VkAccountVerifierTest` (+4: короткое имя, user/unknown, невалидная ссылка), `SocialAccountServiceTest` (+2: нормализация VK-ссылок, сохранение канонического id после верификатора); `:social-integration-service:test` — 237 зелёных; фронт `tsc --noEmit` и `social.test.ts` (17) — зелёные.
+
+### 45. Telegram: владение чатами — авто-claim, существующие привязки и TTL ссылки (2026-12-24)
+
+Баг из UI: канал, где бот уже администратор, при ручном вводе `t.me/last_hift` получал `TELEGRAM_CHAT_NOT_OWNED`. В БД канал был в `telegram_chat_signals` без владельца (добавлен до открытия персональной ссылки), а `telegram_user_links` для аккаунта владельца не было (персональная ссылка, созданная ранее, истекла за 60 минут / не была открыта); при этом канал уже был привязан к другому проекту того же пользователя.
+
+- **`TelegramLinkService.consumeStartToken`** после сохранения `TelegramUserLink` вызывает `TelegramChatSignalRepository.claimUnownedByTelegramUser`: «ничейные» чаты с `added_by_telegram_user_id = telegram_user_id` сразу закрепляются за пользователем/проектом. Каналы, куда бот был добавлен до открытия чата, больше не требуют удаления/повторного добавления.
+- **`TelegramLinkService.isChatOwned`** до проверки `getChatMember` считает владение доказанным, если этот же пользователь UCust уже имеет привязку этого канала (по `external_account_id`/`verification_details`, любой его проект). Для нового проекта это даёт корректный `SOCIAL_ACCOUNT_ALREADY_BOUND` (канал уже привязан к другому проекту) вместо ложного `TELEGRAM_CHAT_NOT_OWNED`.
+- **TTL персональной ссылки** `SIS_TELEGRAM_CONNECT_LINK_TTL_MINUTES` увеличен по умолчанию с 60 до **1440 минут (сутки)**: ссылка из открытой формы не протухает через час. Обновлены `TelegramProperties`, `application.yml`, `application-prod.yml`, `.env.example`, `docs/env-inventory.md`.
+- **Сообщения:** `TELEGRAM_CHAT_NOT_OWNED` в SIS и `TelegramConnectModal` теперь говорят открыть чат с ботом по кнопке (ссылка привяжет Telegram-аккаунт) и повторить подключение.
+- **Тесты:** `TelegramLinkServiceTest` (+3: auto-claim при `/start`, существующая привязка того же пользователя, чужая привязка не обходит проверку); `:social-integration-service:test` — 240 зелёных; фронт `tsc --noEmit` чисто.
+
+### 46. Аватарка соцсети как логотип бизнеса при привязке (2026-12-26)
+
+Если у проекта ещё нет логотипа (`ProjectResponse.hasLogo=false`), после привязки Telegram-канала или VK-сообщества UI сразу подгружает аватарку привязки и показывает её в превью с предложением «Установить как логотип?». «Не сейчас» скрывает предложение; ошибки загрузки не мешают привязке.
+
+- **business-service:** в `ProjectResponse` добавлено поле `hasLogo` (вычисляется `ProjectMapper` по сырому `logoUrl` до подстановки заглушки; конструкторы старой арности совместимы). Multipart-лимит поднят до 6 МБ (`max-request-size: 7MB`), чтобы логотипы >1 МБ не резались дефолтом Spring до контроллера.
+- **SIS:** `SocialAccount.avatarUrl` (`avatar_url`) заполняется из `groups.getById` (`photo_200`/`photo_max`/… ) в `VkAccountVerifier`, в т.ч. при OAuth-привязке; Telegram аватарка остаётся динамической через `TelegramAvatarService` по `chat_id` из `verificationDetails`. `TelegramAvatarService.load(token, chatId)` умеет работать с токеном конкретной привязки.
+- **Эндпоинты `SocialAccountController`:** `GET /social/accounts/{id}/avatar` → `SocialAccountAvatarResponse { url }` (Telegram — подписанная HMAC-ссылка `/social/telegram/avatar/{chatId}`, VK — публичный URL; `null`, если фото нет) и `POST /social/accounts/{id}/avatar/apply` → `SocialAvatarApplyResponse { applied }`. Применение проверяет владение привязкой/проектом, отказывает `409 PROJECT_LOGO_ALREADY_SET`, если логотип уже есть; байты скачиваются на сервере SIS и загружаются в business-service `POST /projects/{id}/logo` от имени пользователя (WebP-конвертация и MinIO там же). Ошибки: `AVATAR_NOT_AVAILABLE` (404), `AVATAR_UNAVAILABLE`/`AVATAR_APPLY_FAILED` (502), `AVATAR_TOO_LARGE` (413).
+- **Фронт:** новый `SuggestedLogoOffer` (превью `<img>`, кнопки «Установить логотип»/«Не сейчас», `onError` гасит предложение); встроен в `TelegramConnectModal` (шаг «Канал подключён») и `VkConnectModal` (экран успеха при «Подключить без фото» и блок настроек фото). `SocialAccountsCard`/`BusinessSettings` получают `hasLogo` и `onLogoApplied`, обновляют только `logo`/`hasLogo` и `reloadWorkspace()`, не трогая несохранённые поля формы. Добавлены `getSocialAccountAvatar`/`applySocialAccountAvatar`, типы, коды ошибок и пути в `docs/api/api-endpoints-public.json`.
+- **Тесты:** SIS — `SocialAccountAvatarServiceTest` (11), `SocialAccountAvatarControllerTest` (3), `BusinessServiceClientTest` (+5), `VkAccountVerifierTest` (avatarUrl); business — `ProjectMapperTest` (2), `ProjectControllerTest` (hasLogo). Фронт — `social.test.ts` (+2), `errors.test.ts` (+1), Vitest 420, `tsc`, ESLint, `npm run build` — чисто.
+
 ## Local Development
+
+### Скрипты запуска (`scripts/dev.ps1` для Windows / `scripts/dev.sh` для Linux·macOS·Git Bash)
+
+Единая точка входа для локальной разработки:
+
+- **Двойной клик по `dev.cmd` (корень) или `scripts/dev.ps1`** — показывает интерактивное меню (1 — всё, 2 — ops, 3 — Java-сервисы, 4 — AI, 5 — фронтенд, 6 — админка, 7 — статус, 8 — остановить, 9 — проверка) и **не закрывает окно** до нажатия Enter (автопауза определяется по родителю `explorer.exe`; отключается `-NoPause`). Без аргументов в терминале/пайпе по-прежнему печатается help.
+- `dev.cmd up`, `dev.cmd status` и т.п. — то же, что `scripts\dev.ps1 ...` из cmd.
+
+```powershell
+# Всё сразу: ops + 10 Java-сервисов + AI :8000 + фронт :3000 + админка :3001
+.\scripts\dev.ps1 up
+.\scripts\dev.ps1 up -Skip ai,admin      # без AI и админки (-Skip ops,services,ai,frontend,admin)
+
+# Только ops: PostgreSQL 5440, RabbitMQ 5680/15673, MinIO 9020/9021 + minio-init
+.\scripts\dev.ps1 ops up            # -Tools → ещё dozzle :8080 и pgadmin :9022
+
+# Только сервисы (короткие имена: gateway, security, user, notification, business,
+# billing, gos, content, audit, sis); -NoBuild — не пересобирать jar
+.\scripts\dev.ps1 services up -Only security,user,gateway
+.\scripts\dev.ps1 services up -Only gateway -NoBuild
+
+# Внешние приложения по отдельности
+.\scripts\dev.ps1 ai up              # FastAPI (D:\Projects\ai-analytics-circuit) → http://localhost:8000/docs
+.\scripts\dev.ps1 frontend up        # Next.js (D:\Git Repo\Ucust\Frontend) → http://localhost:3000
+.\scripts\dev.ps1 admin up           # Vite (D:\Projects\UcustAdminVibecode) → http://localhost:3001
+
+.\scripts\dev.ps1 status             # сервисы + приложения + docker compose ps
+.\scripts\dev.ps1 services logs security -Follow
+.\scripts\dev.ps1 ai logs -Follow    # или frontend/admin
+.\scripts\dev.ps1 ops logs rabbitmq -Follow
+.\scripts\dev.ps1 check              # Docker daemon, Java 25, Node/npm, .env, venv/node_modules, jar, порты
+.\scripts\dev.ps1 down               # остановить всё (volumes сохраняются)
+.\scripts\dev.ps1 down -Volumes      # + удалить данные Postgres/MinIO/RabbitMQ
+```
+
+Bash-версия (Linux / macOS / Git Bash): `./scripts/dev.sh up`, `./scripts/dev.sh up --skip ai,admin`, `./scripts/dev.sh ops up --tools`, `./scripts/dev.sh services up --only security,user`, `./scripts/dev.sh services logs security -f`, `./scripts/dev.sh frontend logs -f`, `./scripts/dev.sh admin up`, `./scripts/dev.sh ai up`, `./scripts/dev.sh down --volumes`.
+
+Как это работает:
+- **ops** поднимается через `docker-compose.local.yml` и требует склонированный рядом `ops/` (init.sql, definitions.json, minio-политики). После healthcheck PostgreSQL/RabbitMQ/MinIO скрипт пересоздаёт `minio-init` (`--no-deps`), ждёт его завершения и идемпотентно создаёт недостающие БД (`security/user/business/notification/billing/generative_orchestration/content/audit_log/social_integration`).
+- **services**: скрипт находит Java 25 (JAVA_HOME, `.gradle/jdks/*25*`, системные пути), собирает `:module:bootJar` для выбранных сервисов (версия jar берётся из `build.gradle`), запускает `java -Xms64m -Xmx256m -XX:MaxMetaspaceSize=256m -jar` в фоне с `-WorkingDirectory` в корне. Логи — `.dev/logs/<service>.log` (+ `.err.log`), PID — `.dev/pids/<service>.pid` (`.dev/` в `.gitignore`).
+- **Внешние приложения** (`frontend`, `admin`, `ai`): пути по умолчанию — `D:\Git Repo\Ucust\Frontend`, `D:\Projects\UcustAdminVibecode`, `D:\Projects\ai-analytics-circuit`; переопределяются env `DEV_FRONTEND_DIR` / `DEV_ADMIN_DIR` / `DEV_AI_DIR` и портами `DEV_FRONTEND_PORT` / `DEV_ADMIN_PORT` / `DEV_AI_PORT`. Запуск: фронт `npm run dev -- -p 3000 -H 0.0.0.0` (Next.js, доступ по Tailscale `http://100.98.99.114:3000`, `NEXT_DEV_ALLOWED_ORIGINS` задан в `Frontend/.env.local`), админка `npm run dev -- --port 3001 --strictPort` (Vite проксирует `/api` → `http://localhost:8100`, `VITE_API_BASE_URL=/api/v0`), AI `.venv\Scripts\python.exe -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload` (в Git Bash/Linux — `.venv/bin/python` или `DEV_AI_PYTHON`). Логи `.dev/logs/<app>.log`, PID `.dev/pids/<app>.pid`. На Windows остановка — `taskkill /T /F` (дерево npm/cmd/vite); в Git Bash — `taskkill` по `winpid` из `/proc`, иначе npm/cmd остаются сиротами.
+- **Среда**: корневой `.env` загружается в окружение процессов; `DB_USER/DB_PASSWORD` маппятся в `POSTGRES_USER/POSTGRES_PASSWORD`; `MINIO_ACCESS_KEY/MINIO_SECRET_KEY` из `.env` **игнорируются**, чтобы каждый сервис использовал своего scoped-пользователя MinIO из `docker-compose.local.yml` (user-service-user, business-service-user, generative-orchestration-user, content-service-user). `SPRING_PROFILES_ACTIVE` сбрасывается (dev = базовый `application.yml`). Для Node выставляется `NODE_OPTIONS=--max-old-space-size=1024`, если не задан.
+- **Защита**: скрипт не трогает уже запущенные вручную сервисы (IntelliJ) и приложения — если порт занят чужим процессом, выводит ошибку; повторный `up` пропускает уже запущенные им процессы. Перед стартом `up` проверяются занятые порты выбранных компонентов.
+- **Логи**: `dev.ps1 logs <имя>` / `dev.sh logs <имя>` — последние 80 строк `.log` + хвост `.err.log`; `-Follow`/`-f` (в PS также `q`/Esc/Ctrl+C) — следить за обоими файлами в реальном времени; `-Open`/`--open` — открыть в системном просмотрщике. Имя — любой Java-сервис/алиас (`gateway`, `security`, `sis`, `gos`, ...) либо `ai`, `frontend`, `admin`. Без имени (`dev.ps1 logs`, `dev.sh logs`, `dev.ps1 logs-menu`, пункт 10 интерактивного меню) — меню со списком компонентов, размером лога, показом хвоста, live-слежением (`f<номер>`), открытием в просмотрщике (`o<номер>`) и папкой логов (`a`). Логи: `.dev/logs/<имя>.log` и `.dev/logs/<имя>.err.log`.
+- **Порядок**: `services up`/`up` ждёт открытия TCP-портов до 120 с; при неудаче печатает хвост лога и возвращает код 1. `down` убивает только PID из `.dev/pids`, затем `docker compose down`.
+
+Ручной вариант (как раньше):
 
 ```bash
 # Infra only (services run in IntelliJ)
 docker compose -f docker-compose.local.yml up postgres-db rabbitmq minio minio-init -d
-
-# Full stack in Docker
-docker compose -f docker-compose.local.yml up -d
 ```
 
 ### Пайплайн через фронтенд (локально)
 
 1. **Инфраструктура** — команда выше: PostgreSQL `5440`, RabbitMQ `5680`, MinIO `9020`. Если БД сервиса нет, её создаст сам сервис (§26) — пересоздавать volume не обязательно.
 2. **Сервисы из IntelliJ** (dev-профиль, без `SPRING_PROFILES_ACTIVE=prod`): gateway `8100`, security `8101`, user `8102`, business `8104`, billing `8106`, generative-orchestration `8107`, social-integration `8110`. notification/content/audit — только если тестируешь письма/контент/журнал.
-3. **Фронт** — `D:\Git Repo\Ucust\Frontend`, в `.env.local` уже стоит `NEXT_PUBLIC_API_BASE_URL=http://localhost:8100/api/v0`; запуск `npm run dev` → `http://localhost:3000`.
+3. **Фронт** — `D:\Git Repo\Ucust\Frontend`, запуск `.\scripts\dev.ps1 frontend up` (или `npm run dev` вручную) → `http://localhost:3000`, по Tailscale `http://100.98.99.114:3000` (в `.env.local`: `NEXT_PUBLIC_API_BASE_URL=http://100.98.99.114:8100/api/v0`, `NEXT_DEV_ALLOWED_ORIGINS=172.19.0.1,100.98.99.114`). **Админка** — `D:\Projects\UcustAdminVibecode`, `admin up` → `http://localhost:3001` (Vite `/api` → `localhost:8100`). **AI Lite** — `D:\Projects\ai-analytics-circuit`, `ai up` → `http://localhost:8000/docs`.
 4. **Аккаунт** — регистрация → письмо/подтверждение (или отключи проверку) → онбординг → проект.
 5. **Привязка Telegram** — Дашборд → Бизнес → Соцсети → «Подключить Telegram» (`SocialAccountsCard` → `TelegramConnectModal` → `POST /api/v0/social/accounts`):
    - у SIS должен быть `TELEGRAM_BOT_TOKEN`, иначе `getMe` не пройдёт;
@@ -539,6 +661,9 @@ docker compose -f docker-compose.local.yml up -d
 | Content Service | — | 8108 |
 | Audit Log Service | — | 8109 |
 | Social Integration Service | — | 8110 |
+| AI Lite (local dev app) | — | 8000 |
+| Frontend Next.js (local dev app) | — | 3000 |
+| Admin Vite (local dev app) | — | 3001 |
 
 ## RabbitMQ Topology
 
@@ -549,11 +674,12 @@ Exchange: user-exchange (topic)
   → mail-email-change-new-queue: user.email.change.new
   → mail-email-change-done-queue: user.email.change.done
   → mail-notification-queue: user.moderation.email (письма о решениях: бан создан/снят, решение по апелляции, предупреждение выдано/снято, ответ по обращению; НЕ отправляется на создание/взятие/эскалацию)
+  → mail-notification-queue: post.publish.failed (письмо, когда отложенный пост так и не опубликовался после всех ретраев: площадки, частичный успех, причина, число попыток; отправляет GOS через PostFailureNotifier)
   → user-profile-queue: user.created
   → user-profile-email-change-queue: user.email.change.done (обновляет email в user-profile)
   → user-profile-phone-backfill-queue: user.phone.backfill (security-service при входе существующего юзера через OAuth-провайдера публикует телефон из провайдера; user-service заполняет `user_profile.phone` только если он пуст)
   → user-profile-avatar-backfill-queue: user.avatar.backfill (security-service при повторном входе через OAuth-провайдера публикует ссылку на аватар; user-service импортирует её в MinIO, только если `user_profile.avatar_url` пуст)
-  → project-generation-queue: project.created (generative-orchestration: async-генерация постов при создании проекта, см. ProjectEventHandler)
+  → project-generation-queue: project.created (generative-orchestration: ProjectEventHandler теперь только логирует событие; legacy-автогенерация 5 одинаковых постов без дат отключена — посты создаются по слотам подтверждённого контент-плана)
   → project-deletion-queue: project.deleted (generative-orchestration: каскадное удаление проекта — ProjectDeletedEventHandler → ProjectDeletionService: посты/задачи генерации/анализы БД + медиа MinIO `media/{projectId}/...`)
   → audit-log-queue: audit.log (audit-log-service: запись события журнала действий; слушатель читает `AuditEvent` из `common.audit`)
 ```
